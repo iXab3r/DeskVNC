@@ -361,6 +361,8 @@ mod peer {
         H264Client,
         Hevc,
         RejectHevc,
+        RequireRejectedHevc,
+        ForceH264,
     }
 
     struct Host {
@@ -500,7 +502,10 @@ mod peer {
         full_hd: bool,
         case: VideoCase,
     ) {
-        let hevc = matches!(case, VideoCase::Hevc | VideoCase::RejectHevc);
+        let hevc = matches!(
+            case,
+            VideoCase::Hevc | VideoCase::RejectHevc | VideoCase::RequireRejectedHevc
+        );
         let video = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let audio = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let control = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -560,6 +565,11 @@ mod peer {
                 };
             } else if method == "ANNOUNCE" {
                 let sdp = std::str::from_utf8(&body).unwrap();
+                assert!(sdp.contains(if full_hd {
+                    "maximumBitrateKbps:30000\r\n"
+                } else {
+                    "maximumBitrateKbps:10000\r\n"
+                }));
                 assert!(sdp.contains(&format!(
                     "x-nv-vqos[0].bitStreamFormat:{}\r\n",
                     u8::from(hevc)
@@ -576,7 +586,8 @@ mod peer {
                     "clientViewportHt:720\r\n"
                 }));
             }
-            let reject = method == "ANNOUNCE" && case == VideoCase::RejectHevc;
+            let reject = method == "ANNOUNCE"
+                && matches!(case, VideoCase::RejectHevc | VideoCase::RequireRejectedHevc);
             let status = if reject {
                 "415 Unsupported Media Type"
             } else {
@@ -737,14 +748,20 @@ mod peer {
         let frames: &[&[u8]] = if hevc {
             &hevc_frames[..2]
         } else if full_hd {
-            &[SPLIT_1080]
+            // Frame 2 vanishes completely. Frame 3 depends on it and must be
+            // withheld; frame 4 is an independent picture that ends recovery.
+            &[SPLIT_1080, &STREAM_720[3384..], SPLIT_1080]
         } else {
             &[idr_720(), &STREAM_720[3384..]]
         };
         let mut sequence = 0u16;
         for (index, frame) in frames.iter().enumerate() {
-            let number = index as u32 + 1;
-            let mut payload = vec![0, 0, 0, if index == 0 { 2 } else { 1 }, 0, 0, 0, 0];
+            let number = index as u32 + 1 + u32::from(full_hd && index > 0);
+            let independent = index == 0 || (full_hd && index == 2);
+            if full_hd && index == 2 {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            let mut payload = vec![0, 0, 0, if independent { 2 } else { 1 }, 0, 0, 0, 0];
             payload.extend_from_slice(frame);
             let k = payload.len().div_ceil(1024);
             let last = payload.len() - (k - 1) * 1024;
@@ -849,13 +866,19 @@ mod peer {
         let mut options = ConnectOptions::gamestream("127.0.0.1", port);
         options.view_only = true;
         options.gamestream_hevc = case != VideoCase::H264Client;
+        if case == VideoCase::RequireRejectedHevc {
+            options.gamestream_quality.codec = remote_core::options::GameStreamCodec::Hevc;
+        }
+        if case == VideoCase::ForceH264 {
+            options.gamestream_quality.codec = remote_core::options::GameStreamCodec::H264;
+        }
         let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel(16);
         let mut audio_rx = Some(audio_rx);
         if active == 123 {
             options.gamestream_audio_output = Some(audio_tx);
-            options.protocol = remote_core::options::ProtocolOptions::GameStream(
-                remote_core::options::GameStreamResolution::FullHd,
-            );
+            options.gamestream_quality.resolution =
+                Some(remote_core::options::GameStreamResolution::FullHd);
+            options.gamestream_quality.bitrate_mbps = std::num::NonZeroU8::new(30);
         }
         let handle = driver
             .spawn("stream".into(), options, events.clone())
@@ -917,7 +940,7 @@ mod peer {
                             (1280, 720)
                         }
                     );
-                    let blue = frames == 1;
+                    let blue = frames == 1 && active != 123;
                     assert!(if blue {
                         pixels[2] > 200 && pixels[0] < 30
                     } else {
@@ -931,7 +954,16 @@ mod peer {
                     });
                     frames += 1;
                 }
-                SessionEvent::Stats(stats) if frames == (if active == 123 { 1 } else { 2 }) => {
+                SessionEvent::Stats(stats) if frames == 2 => {
+                    let video = stats.gamestream_video.unwrap();
+                    assert_eq!(video.target_kbps, if active == 123 { 30000 } else { 10000 });
+                    assert!(video.keyframe_requests >= 1);
+                    assert_eq!(video.frames_lost, u64::from(active == 123));
+                    assert_eq!(video.dependent_frames_skipped, u64::from(active == 123));
+                    assert_eq!(video.delivery_drops, 0);
+                    assert_eq!(video.frames_recovered, 0);
+                    assert!(video.recovery_wait_ms.is_none());
+                    assert_eq!(video.last_recovery_ms.is_some(), active == 123);
                     assert_eq!(timestamps, [0, 5, 10, 15, 20]);
                     let audio = stats.gamestream_audio.unwrap();
                     assert_eq!((audio.data_packets, audio.decoded_packets), (5, 4));
@@ -975,7 +1007,9 @@ mod peer {
                 SessionEvent::StateChanged(SessionState::Disconnected { reason, .. }) => {
                     assert!(
                         wrong_proof && reason.contains("PIN did not match")
-                            || active == 99 && reason.contains("other than Desktop"),
+                            || active == 99 && reason.contains("other than Desktop")
+                            || case == VideoCase::RequireRejectedHevc
+                                && reason.contains("Sunshine rejected the video session"),
                         "{reason}"
                     );
                     break;
@@ -1002,6 +1036,15 @@ mod peer {
         tokio::time::timeout(Duration::from_secs(15), connect(false, 0, VideoCase::Hevc))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_host_codec_preferences_are_honored() {
+        for case in [VideoCase::ForceH264, VideoCase::RequireRejectedHevc] {
+            tokio::time::timeout(Duration::from_secs(15), connect(false, 0, case))
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]

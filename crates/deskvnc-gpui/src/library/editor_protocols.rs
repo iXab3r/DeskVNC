@@ -147,6 +147,74 @@ impl Library {
             .into_any_element()
     }
 
+    pub(super) fn gamestream_options_editor(
+        &self,
+        editor: &HostEditor,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use remote_core::options::{GameStreamCodec, GameStreamResolution};
+        use std::num::NonZeroU8;
+        let settings = match &editor.gamestream.value {
+            Ok(settings) => settings,
+            Err(error) => {
+                return error_line(&format!("Could not read the GameStream settings: {error}"))
+                    .into_any_element()
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.editor_choices(
+                "Video codec",
+                settings.codec,
+                &[
+                    (GameStreamCodec::Auto, "Auto (prefer HEVC)"),
+                    (GameStreamCodec::H264, "H.264"),
+                    (GameStreamCodec::Hevc, "Require HEVC"),
+                ],
+                |editor, value| {
+                    if let Some(q) = editor.gamestream.edit() {
+                        q.codec = value;
+                    }
+                },
+                cx,
+            ))
+            .child(self.editor_choices(
+                "Stream resolution",
+                settings.resolution,
+                &[
+                    (None, "Auto (window)"),
+                    (Some(GameStreamResolution::Hd), "720p"),
+                    (Some(GameStreamResolution::FullHd), "1080p"),
+                ],
+                |editor, value| {
+                    if let Some(q) = editor.gamestream.edit() {
+                        q.resolution = value;
+                    }
+                },
+                cx,
+            ))
+            .child(self.editor_choices(
+                "Target bitrate",
+                settings.bitrate_mbps,
+                &[
+                    (None, "Auto (10 / 20 Mb/s)"),
+                    (NonZeroU8::new(10), "10 Mb/s"),
+                    (NonZeroU8::new(20), "20 Mb/s"),
+                    (NonZeroU8::new(30), "30 Mb/s"),
+                    (NonZeroU8::new(50), "50 Mb/s"),
+                ],
+                |editor, value| {
+                    if let Some(q) = editor.gamestream.edit() {
+                        q.bitrate_mbps = value;
+                    }
+                },
+                cx,
+            ))
+            .into_any_element()
+    }
+
     pub(super) fn rdp_options_editor(&self, editor: &HostEditor, cx: &Context<Self>) -> AnyElement {
         let settings = match &editor.rdp.value {
             Ok(value) => value,

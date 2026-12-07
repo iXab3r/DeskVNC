@@ -16,7 +16,9 @@ pub(super) fn host_options(
 ) -> anyhow::Result<ConnectOptions> {
     let mut options = match profile.protocol_kind() {
         Some(ProtocolKind::GameStream) => {
-            gamestream_options(&profile.address, profile.port, window)
+            let mut options = gamestream_options(&profile.address, profile.port, window);
+            options.gamestream_quality = profile.gamestream_quality()?.unwrap_or_default();
+            options
         }
         Some(ProtocolKind::Vnc) => {
             let mut options = ConnectOptions::vnc(&profile.address, profile.port);

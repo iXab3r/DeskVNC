@@ -80,6 +80,7 @@ pub struct Presentation {
     pub frame_ready: Option<Instant>,
     pub metrics: Option<ConnectionSample>,
     pub gamestream_decoder: Option<&'static str>,
+    pub gamestream_presentation_skips: u64,
     pub dxva_fallback: Option<Arc<str>>,
     #[cfg(target_os = "macos")]
     pub audio_playback: remote_audio::PlaybackStats,
@@ -116,6 +117,7 @@ impl Default for Presentation {
             metrics: None,
             dxva_fallback: None,
             gamestream_decoder: None,
+            gamestream_presentation_skips: 0,
             #[cfg(target_os = "macos")]
             audio_playback: Default::default(),
             trust: None,
@@ -358,12 +360,12 @@ impl Viewer {
                             let started = Instant::now();
                             match video.hevc(size, data, present).await {
                                 Ok(output) => {
-                                    if apply_stream_output(output, started, &mut view, &mut work, &session) {
+                                    if apply_stream_output(output, present, started, &mut view, &mut work, &session) {
                                         sender.send_replace(view.clone());
                                     }
                                 }
                                 Err(error) if video.disable_hevc() => {
-                                    view.status = format!("HEVC decoder failed ({error}). Switching to H.264");
+                                    view.status = format!("HEVC decoder failed ({error})");
                                     sender.send_replace(view.clone());
                                     let _ = session.send(ClientCommand::GameStreamFallbackToH264).await;
                                 }
@@ -881,6 +883,7 @@ fn apply_event(
                     // Immediate media retries also start a fresh decoder epoch.
                     if view.screen_mode.is_some() || kind == ProtocolKind::GameStream {
                         view.gamestream_decoder = None;
+                        view.gamestream_presentation_skips = 0;
                         *desktop = SoftwareDesktop::new(true);
                         view.frame = None;
                         view.frame_ready = None;
@@ -1047,13 +1050,14 @@ async fn decode_stream_frame(
         };
         let started = Instant::now();
         let output = decoder.avc(&data, size, present).await?;
-        changed |= apply_stream_output(output, started, view, work, session);
+        changed |= apply_stream_output(output, present, started, view, work, session);
     }
     Ok(changed)
 }
 
 fn apply_stream_output(
     output: crate::gamestream_video::Output,
+    present: bool,
     started: Instant,
     view: &mut Presentation,
     work: &mut WorkMeter,
@@ -1078,6 +1082,7 @@ fn apply_stream_output(
             true
         }
         Output::Consumed => {
+            view.gamestream_presentation_skips += u64::from(!present);
             work.applied(false, elapsed, elapsed);
             false
         }

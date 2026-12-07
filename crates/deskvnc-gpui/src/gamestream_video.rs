@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Result};
-use remote_core::{options::ProtocolOptions, ConnectOptions};
+use remote_core::ConnectOptions;
 use remote_video_render::stream::{Picture, StreamDecoder, StreamFrame};
 
 use crate::frame_image::FrameImage;
@@ -71,22 +71,29 @@ pub(super) struct GameStreamVideo {
 
 impl GameStreamVideo {
     pub fn new(options: &mut ConnectOptions, adapter: Option<u32>) -> Option<Self> {
-        let ProtocolOptions::GameStream(mode) = options.protocol else {
-            return None;
-        };
+        let mode = options.gamestream_mode()?;
         let hardware =
             std::env::var_os("DESKVNC_GAMESTREAM_DECODER").is_none_or(|v| v != "software");
         let size = mode.dimensions();
+        #[cfg(any(
+            windows,
+            target_os = "macos",
+            all(target_os = "linux", target_pointer_width = "64")
+        ))]
+        let allow_hevc = hardware
+            && options.gamestream_quality.codec != remote_core::options::GameStreamCodec::H264;
         #[cfg(not(windows))]
         let _ = adapter;
         #[cfg(windows)]
         let adapter = adapter.filter(|_| hardware);
         #[cfg(windows)]
-        let hevc = adapter.and_then(|adapter| VideoWorker::spawn(adapter, Some(size)).ok());
+        let hevc = adapter
+            .filter(|_| allow_hevc)
+            .and_then(|adapter| VideoWorker::spawn(adapter, Some(size)).ok());
         #[cfg(target_os = "macos")]
-        let hevc = (hardware && Hevc::supported()).then(Hevc::default);
+        let hevc = (allow_hevc && Hevc::supported()).then(Hevc::default);
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        let hevc = hardware.then(|| Hevc::open(size).ok()).flatten();
+        let hevc = allow_hevc.then(|| Hevc::open(size).ok()).flatten();
         #[cfg(not(any(
             windows,
             target_os = "macos",
