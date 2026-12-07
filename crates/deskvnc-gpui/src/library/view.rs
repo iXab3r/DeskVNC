@@ -321,7 +321,8 @@ impl Library {
     pub(super) fn session_view(
         &self,
         viewer: &Viewer,
-        session_button: Option<AnyElement>,
+        id: super::tabs::Id,
+        target: super::tabs::Target,
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
@@ -340,9 +341,10 @@ impl Library {
                     .id("session-work-area")
                     .on_drag_move(cx.listener(Self::move_session_toolbar))
                     .child(self.render_frame_surface(viewer, true, cx))
+                    .children(self.metrics_graphs(viewer, id, true, cx))
                     .children(self.toolbar_menu_backdrop(cx))
                     .children(self.session_toolbar(viewer, cx))
-                    .children(session_button)
+                    .children(self.session_button(viewer, id, target, cx))
                     .children(self.session_status(viewer, true, cx)),
             )
             .children(

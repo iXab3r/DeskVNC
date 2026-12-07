@@ -281,11 +281,38 @@ impl Library {
                 },
             )
             .when(viewer.kind() != ProtocolKind::Ssh, |panel| {
-                panel.child(row(
-                    "Connection metrics  ·  F9",
-                    "activity",
-                    Command::Metrics,
-                ))
+                panel
+                    .when(
+                        viewer.kind() != ProtocolKind::Boundary
+                            || viewer.presentation.metrics.is_some(),
+                        |panel| {
+                            panel.child(
+                                menu_item_body(palette, "metrics-graphs")
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon("activity", 14., palette.secondary))
+                                    .child("Metrics graphs")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.tabs.active_session_id() == Some(id) {
+                                            this.catalog.menu = None;
+                                            if let Some(viewer) = this.viewer_mut() {
+                                                viewer.graphs.page.get_or_insert(
+                                                    crate::metrics::GraphPage::Basic,
+                                                );
+                                                viewer.show_stats = false;
+                                            }
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        },
+                    )
+                    .child(row(
+                        "Connection metrics  ·  F9",
+                        "activity",
+                        Command::Metrics,
+                    ))
             })
             .child(row("Hide button", "monitor", Command::ShowSessionButton))
             .child(row("Disconnect", "close", Command::Disconnect).text_color(rgb(palette.danger)))

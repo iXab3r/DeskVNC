@@ -17,6 +17,7 @@ mod files;
 mod host_actions;
 mod immersive;
 mod input;
+mod metrics_graphs;
 mod metrics_overlay;
 mod onboarding;
 mod organizer;
@@ -903,6 +904,11 @@ impl Library {
             viewer.paint_sample = latest
                 .metrics
                 .map(|_| viewer.paint_meter.borrow_mut().sample());
+            if let Some((connection, paint)) = latest.metrics.zip(viewer.paint_sample) {
+                viewer.graphs.push(connection, paint);
+            } else {
+                viewer.graphs.clear();
+            }
         }
         let previous = mem::replace(&mut viewer.presentation, latest);
         if let Some(layout) = &viewer.presentation.apple_displays {

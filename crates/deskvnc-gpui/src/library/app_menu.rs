@@ -690,6 +690,7 @@ impl Library {
             }
             Metrics => {
                 if let Some(viewer) = self.viewer_mut() {
+                    viewer.graphs.page = None;
                     viewer.show_stats = !viewer.show_stats;
                 }
             }
