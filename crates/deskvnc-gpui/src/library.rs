@@ -134,6 +134,7 @@ struct HostEditor {
     import_notes: Vec<String>,
     port_touched: bool,
     rdp: editor_protocols::ProtocolSettings<vnc_store::RdpSettings>,
+    gamestream: editor_protocols::ProtocolSettings<remote_core::options::GameStreamQuality>,
     ssh: editor_protocols::ProtocolSettings<vnc_store::SshSettings>,
     tunnel: editor_protocols::ProtocolSettings<vnc_store::TunnelSettings>,
     tunnel_port: String,
@@ -357,6 +358,9 @@ impl Library {
             login: editor_login::EditorLogin::default(),
             import_notes: Vec::new(),
             port_touched,
+            gamestream: editor_protocols::ProtocolSettings::from_parsed(
+                profile.gamestream_quality(),
+            ),
             rdp: editor_protocols::ProtocolSettings::from_parsed(
                 vnc_store::RdpSettings::parse(profile.rdp_settings.as_deref()).and_then(|value| {
                     match value {
@@ -466,6 +470,11 @@ impl Library {
                     anyhow::ensure!(gateway.access_token.is_none(), "This gateway uses an imported access token. Disable the gateway before replacing its settings.");
                 }
                 profile.rdp_settings = Some(settings.to_json()?);
+            }
+        }
+        if kind == Some(ProtocolKind::GameStream) && editor.gamestream.edited {
+            if let Ok(quality) = &editor.gamestream.value {
+                profile.gamestream_settings = Some(serde_json::to_string(quality)?);
             }
         }
         if kind == Some(ProtocolKind::Ssh) && editor.ssh.edited {

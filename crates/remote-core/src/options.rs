@@ -59,6 +59,7 @@ pub struct ConnectOptions {
     pub connector: Option<Connector>,
     /// The consumer can decode HEVC Main pictures on this device.
     pub gamestream_hevc: bool,
+    pub gamestream_quality: GameStreamQuality,
     /// Optional bounded PCM route for GameStream. Headless consumers can use session events.
     pub gamestream_audio_output: Option<std::sync::mpsc::SyncSender<crate::events::AudioPacket>>,
     /// Optional dedicated output for Apple High Performance. Without it PCM
@@ -78,6 +79,16 @@ pub struct ConnectOptions {
 }
 
 impl ConnectOptions {
+    /// Effective stream size for both the decoder probe and the Sunshine launch.
+    pub fn gamestream_mode(&self) -> Option<GameStreamResolution> {
+        match self.protocol {
+            ProtocolOptions::GameStream(mode) => {
+                Some(self.gamestream_quality.resolution.unwrap_or(mode))
+            }
+            _ => None,
+        }
+    }
+
     /// A VNC session with today's defaults. This is the old
     /// `ConnectOptions::new`, renamed rather than kept as an alias: a
     /// constructor called `new` on a type that is no longer about VNC is how
@@ -115,6 +126,7 @@ impl ConnectOptions {
             connector: None,
             gamestream_audio_output: None,
             gamestream_hevc: false,
+            gamestream_quality: Default::default(),
             audio_output: None,
             credentials: Credentials::default(),
             quality: QualityPreset::Auto,
@@ -208,7 +220,38 @@ pub enum ProtocolOptions {
     GameStream(GameStreamResolution),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GameStreamCodec {
+    #[default]
+    Auto,
+    H264,
+    Hevc,
+}
+
+/// Overrides for a saved Sunshine host. An absent resolution follows the
+/// viewport and an absent bitrate follows the negotiated resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct GameStreamQuality {
+    pub codec: GameStreamCodec,
+    pub resolution: Option<GameStreamResolution>,
+    pub bitrate_mbps: Option<std::num::NonZeroU8>,
+}
+
+impl GameStreamQuality {
+    pub fn bitrate_kbps(self, mode: GameStreamResolution) -> u32 {
+        self.bitrate_mbps.map_or(
+            match mode {
+                GameStreamResolution::Hd => 10000,
+                GameStreamResolution::FullHd => 20000,
+            },
+            |mbps| u32::from(mbps.get()) * 1000,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GameStreamResolution {
     Hd,
     FullHd,

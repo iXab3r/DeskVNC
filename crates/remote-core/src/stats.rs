@@ -81,6 +81,21 @@ pub struct RfbUpdateSample {
     pub damage: crate::Rect,
 }
 
+/// Session totals since the current GameStream media negotiation.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct GameStreamVideoStats {
+    pub target_kbps: u32,
+    pub frames_lost: u64,
+    pub frames_recovered: u64,
+    pub dependent_frames_skipped: u64,
+    pub delivery_drops: u64,
+    /// Successful IDR control messages, including the initial request.
+    pub keyframe_requests: u32,
+    /// Time since a detected loss while waiting for an independently decodable frame.
+    pub recovery_wait_ms: Option<f32>,
+    pub last_recovery_ms: Option<f32>,
+}
+
 /// Session totals, except for the Opus payload bitrate sampled over the last tick.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct GameStreamAudioStats {
@@ -131,6 +146,8 @@ pub struct AppleMediaTiming {
 pub struct SessionStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gamestream_audio: Option<GameStreamAudioStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamestream_video: Option<GameStreamVideoStats>,
     /// Round trip in milliseconds, 0.0 until something has been measured.
     /// [`SessionStats::rtt_source`] says which instrument produced it.
     pub rtt_ms: f32,

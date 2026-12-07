@@ -3196,6 +3196,7 @@ impl RunLoop {
 
         let stats = SessionStats {
             gamestream_audio: None,
+            gamestream_video: None,
             rtt_ms,
             rtt_source,
             server_duty_cycle: duty,

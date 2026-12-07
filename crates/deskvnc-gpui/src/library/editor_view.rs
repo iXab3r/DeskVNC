@@ -612,7 +612,7 @@ impl Library {
                     })),
             )
             .when(editor.profile.protocol == "gamestream", |picker| {
-                picker.child(hint(palette, "Sunshine desktop streaming · H.264"))
+                picker.child(hint(palette, "Sunshine desktop streaming"))
             })
             .into_any_element()
     }
@@ -1044,6 +1044,10 @@ impl Library {
                         .when(
                             editor.profile.protocol_kind() == Some(ProtocolKind::Rdp),
                             |panel| panel.child(self.rdp_options_editor(editor, cx)),
+                        )
+                        .when(
+                            editor.profile.protocol_kind() == Some(ProtocolKind::GameStream),
+                            |panel| panel.child(self.gamestream_options_editor(editor, cx)),
                         )
                         .when(
                             editor.profile.protocol_kind() == Some(ProtocolKind::Ssh),

@@ -92,3 +92,44 @@ fn new_profiles_prefer_auto_and_saved_standard_survives_reopening() {
             .apple_high_performance
     );
 }
+
+#[test]
+fn gamestream_quality_is_scoped_to_the_saved_profile() {
+    use remote_core::options::{GameStreamCodec, GameStreamQuality, GameStreamResolution};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(root.path().to_owned())).unwrap();
+    let quality = GameStreamQuality {
+        codec: GameStreamCodec::H264,
+        resolution: Some(GameStreamResolution::FullHd),
+        bitrate_mbps: std::num::NonZeroU8::new(30),
+    };
+    let mut profile = vnc_store::HostProfile {
+        protocol: "gamestream".into(),
+        ..Default::default()
+    };
+    let mut second = profile.clone();
+    second.id = "second-host".into();
+    profile.gamestream_settings = Some(serde_json::to_string(&quality).unwrap());
+    store.save_host(&profile).unwrap();
+    store.save_host(&second).unwrap();
+    drop(store);
+    let reopened = Store::open(Some(root.path().to_owned())).unwrap();
+    assert_eq!(
+        reopened
+            .get_host(&profile.id)
+            .unwrap()
+            .unwrap()
+            .gamestream_quality()
+            .unwrap(),
+        Some(quality)
+    );
+    assert_eq!(
+        reopened
+            .get_host(&second.id)
+            .unwrap()
+            .unwrap()
+            .gamestream_quality()
+            .unwrap(),
+        None
+    );
+}

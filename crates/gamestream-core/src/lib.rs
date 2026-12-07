@@ -73,7 +73,7 @@ impl ProtocolDriver for GameStreamDriver {
         tokio::spawn(async move {
             let mut options = options;
             let result = loop {
-                let idr = Arc::new(AtomicBool::new(false));
+                let idr = Arc::new(media::KeyframeRequests::default());
                 let (input_tx, input_rx) = mpsc::channel(128);
                 let hevc_attempt = AtomicBool::new(false);
                 let attempt = options.clone();
@@ -86,7 +86,7 @@ impl ProtocolDriver for GameStreamDriver {
                             {
                                 return true
                             }
-                            ClientCommand::Refresh => idr.store(true, Ordering::Relaxed),
+                            ClientCommand::Refresh => idr.pending.store(true, Ordering::Relaxed),
                             cmd @ (ClientCommand::Key { .. }
                             | ClientCommand::Pointer { .. }
                             | ClientCommand::SetViewOnly(_)
@@ -108,9 +108,15 @@ impl ProtocolDriver for GameStreamDriver {
                     _=events.closed()=>break Ok(()),
                     retry=commands=>if !retry {break Ok(())},
                     result=run(attempt,&events,idr.clone(),store.clone(),input_rx,&hevc_attempt)=>{
-                        if !hevc_attempt.load(Ordering::Relaxed) ||
+                        if options.gamestream_quality.codec == remote_core::options::GameStreamCodec::Hevc ||
+                            !hevc_attempt.load(Ordering::Relaxed) ||
                             !result.as_ref().is_err_and(|e| e.is::<VideoNegotiationFailure>()) { break result; }
                     },
+                }
+                if options.gamestream_quality.codec == remote_core::options::GameStreamCodec::Hevc {
+                    break Err(anyhow::anyhow!(
+                        "The requested HEVC stream could not be decoded or negotiated"
+                    ));
                 }
                 options.gamestream_hevc = false;
             };
@@ -138,7 +144,7 @@ impl ProtocolDriver for GameStreamDriver {
 async fn run(
     options: ConnectOptions,
     events: &mpsc::Sender<SessionEvent>,
-    idr: Arc<AtomicBool>,
+    idr: Arc<media::KeyframeRequests>,
     store: Arc<dyn PairingStore>,
     input: mpsc::Receiver<ClientCommand>,
     hevc_attempt: &AtomicBool,
@@ -150,6 +156,19 @@ async fn run(
     let info = endpoint.discover().await?;
     ensure!(info.codecs & 1 != 0, "Sunshine does not advertise H.264");
     events.send(SessionEvent::DesktopName(info.name)).await?;
+    use remote_core::options::GameStreamCodec;
+    let quality = options.gamestream_quality;
+    let mode = options
+        .gamestream_mode()
+        .context("Expected GameStream options")?;
+    let size = mode.dimensions();
+    let hevc = quality.codec != GameStreamCodec::H264
+        && options.gamestream_hevc
+        && info.codecs & 0x100 != 0;
+    ensure!(
+        quality.codec != GameStreamCodec::Hevc || hevc,
+        "HEVC was selected but is unavailable on the host or client"
+    );
     let account = endpoint.account();
     let loader = store.clone();
     let name = account.clone();
@@ -185,11 +204,6 @@ async fn run(
     events
         .send(SessionEvent::StateChanged(SessionState::Negotiating))
         .await?;
-    let remote_core::options::ProtocolOptions::GameStream(mode) = options.protocol else {
-        anyhow::bail!("Expected GameStream options");
-    };
-    let size = mode.dimensions();
-    let hevc = options.gamestream_hevc && info.codecs & 0x100 != 0;
     let (port, key, key_id) = endpoint.launch(info.https_port, &pair, size).await?;
     hevc_attempt.store(hevc, Ordering::Relaxed);
     media::play(
@@ -197,6 +211,7 @@ async fn run(
         media::Session {
             key,
             key_id,
+            bitrate_kbps: quality.bitrate_kbps(mode),
             hevc,
             size,
             view_only: options.view_only,

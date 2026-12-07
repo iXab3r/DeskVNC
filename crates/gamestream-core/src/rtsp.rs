@@ -191,6 +191,7 @@ pub(crate) async fn negotiate(
     key: &[u8; 16],
     size: (u16, u16),
     hevc: bool,
+    bitrate_kbps: u32,
 ) -> Result<Streams> {
     let mut rtsp = Rtsp {
         addr,
@@ -255,7 +256,7 @@ pub(crate) async fn negotiate(
         ),
         size.0,
         size.1,
-        if size.1 > 720 { 20000 } else { 10000 },
+        bitrate_kbps,
         u8::from(hevc),
         u8::from(hevc),
         if enabled & 4 != 0 { 0xa7 } else { 0x87 },

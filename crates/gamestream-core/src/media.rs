@@ -11,7 +11,7 @@ use starfire_core::{
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -59,12 +59,18 @@ impl Control {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct KeyframeRequests {
+    pub pending: AtomicBool,
+    sent: AtomicU32,
+}
+
 fn control_loop(
     addr: SocketAddr,
     token: u32,
     key: [u8; 16],
     stop: CancellationToken,
-    idr: Arc<AtomicBool>,
+    idr: Arc<KeyframeRequests>,
     mut input: crate::input::Input,
     mut commands: mpsc::Receiver<ClientCommand>,
 ) -> Result<()> {
@@ -75,6 +81,7 @@ fn control_loop(
         sequence: 0,
     };
     ctl.send(0x0302, &[0, 0])?;
+    idr.sent.fetch_add(1, Ordering::Relaxed);
     ctl.send(0x0307, &[0])?;
     let mut ping = Instant::now();
     loop {
@@ -96,8 +103,9 @@ fn control_loop(
         if ping.elapsed() >= Duration::from_millis(100) {
             ctl.send(0x0200, &[4, 0, 0, 0, 0, 0, 0, 0])?;
             ping = Instant::now();
-            if idr.swap(false, Ordering::Relaxed) {
+            if idr.pending.swap(false, Ordering::Relaxed) {
                 ctl.send(0x0302, &[0, 0])?;
+                idr.sent.fetch_add(1, Ordering::Relaxed);
             }
         }
         if matches!(ctl.channel.poll()?, Some(ControlEvent::Disconnected)) {
@@ -128,6 +136,7 @@ pub(crate) struct Session {
     pub key: [u8; 16],
     pub key_id: u32,
     pub hevc: bool,
+    pub bitrate_kbps: u32,
     pub size: (u16, u16),
     pub view_only: bool,
     pub audio_output: Option<std::sync::mpsc::SyncSender<remote_core::events::AudioPacket>>,
@@ -137,12 +146,13 @@ pub(crate) async fn play(
     addr: SocketAddr,
     session: Session,
     events: &mpsc::Sender<SessionEvent>,
-    force_idr: Arc<AtomicBool>,
+    force_idr: Arc<KeyframeRequests>,
     commands: mpsc::Receiver<ClientCommand>,
 ) -> Result<()> {
     let Session {
         key,
         key_id,
+        bitrate_kbps,
         hevc,
         size,
         view_only,
@@ -162,6 +172,7 @@ pub(crate) async fn play(
         &key,
         size,
         hevc,
+        bitrate_kbps,
     )
     .await?;
     video.connect((addr.ip(), streams.video.port)).await?;
@@ -207,6 +218,11 @@ pub(crate) async fn play(
     let mut frames = 0u32;
     let mut sample = Instant::now();
     let mut last_frame = Instant::now();
+    let mut video_stats = remote_core::stats::GameStreamVideoStats {
+        target_kbps: bitrate_kbps,
+        ..Default::default()
+    };
+    let mut recovery_started: Option<Instant> = None;
     loop {
         let n = tokio::select! {
             result = &mut control => { result??; return Ok(()); }
@@ -223,7 +239,14 @@ pub(crate) async fn play(
                     let mut audio = *audio_stats.lock().expect("audio statistics");
                     audio.payload_kbps = 0.008 * (audio.payload_bytes - sampled_audio_bytes) as f32 / sample.elapsed().as_secs_f32();
                     sampled_audio_bytes = audio.payload_bytes;
+                    let assembly = assembler.stats();
+                    video_stats.frames_lost = assembly.frames_lost;
+                    video_stats.frames_recovered = assembly.frames_recovered;
+                    video_stats.dependent_frames_skipped = assembly.frames_skipped;
+                    video_stats.keyframe_requests = force_idr.sent.load(Ordering::Relaxed);
+                    video_stats.recovery_wait_ms = recovery_started.map(|t| t.elapsed().as_secs_f32() * 1000.);
                     let stats = SessionStats {
+                        gamestream_video: Some(video_stats),
                         gamestream_audio: Some(audio),
                         fps: frames as f32 / sample.elapsed().as_secs_f32(),
                         bytes_received: bytes,
@@ -259,7 +282,8 @@ pub(crate) async fn play(
 
         let unit = assembler.push(data);
         if assembler.take_loss().is_some() {
-            force_idr.store(true, Ordering::Relaxed);
+            recovery_started.get_or_insert_with(Instant::now);
+            force_idr.pending.store(true, Ordering::Relaxed);
         }
         let Some(unit) = unit else { continue };
         // A wire keyframe flag alone cannot establish geometry or restart a
@@ -274,7 +298,8 @@ pub(crate) async fn play(
             };
         if (!connected || unit.is_keyframe) && !keyframe {
             assembler.require_keyframe();
-            force_idr.store(true, Ordering::Relaxed);
+            recovery_started.get_or_insert_with(Instant::now);
+            force_idr.pending.store(true, Ordering::Relaxed);
             continue;
         }
         if !connected {
@@ -312,11 +337,19 @@ pub(crate) async fn play(
         match events.try_send(update) {
             Ok(()) => {
                 last_frame = Instant::now();
+                if keyframe {
+                    if let Some(started) = recovery_started.take() {
+                        video_stats.last_recovery_ms =
+                            Some(started.elapsed().as_secs_f32() * 1000.);
+                    }
+                }
                 frames += 1;
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
+                video_stats.delivery_drops += 1;
                 assembler.require_keyframe();
-                force_idr.store(true, Ordering::Relaxed);
+                recovery_started.get_or_insert_with(Instant::now);
+                force_idr.pending.store(true, Ordering::Relaxed);
             }
             Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
         }

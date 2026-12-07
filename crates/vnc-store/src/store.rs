@@ -170,6 +170,7 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_hosts_credential ON hosts(credential_id);
     "#,
     "ALTER TABLE hosts ADD COLUMN apple_high_performance INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE hosts ADD COLUMN gamestream_settings TEXT;",
 ];
 
 /// The canonical form of a host address, for deciding whether two spellings
@@ -337,9 +338,9 @@ impl Store {
                 passthrough, view_only, ssh_tunnel, wol_mac, wol_broadcast, network_id,
                 cert_pin, has_password, thumbnail_at, last_connected, connect_count,
                 created_at, updated_at, protocol, rdp_settings, ssh_settings, mac_session,
-                credential_id, apple_high_performance
+                credential_id, apple_high_performance, gamestream_settings
              ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
-                       ?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)
+                       ?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)
              ON CONFLICT(id) DO UPDATE SET
                 friendly_name=excluded.friendly_name, address=excluded.address,
                 port=excluded.port, group_id=excluded.group_id, os_hint=excluded.os_hint,
@@ -354,7 +355,8 @@ impl Store {
                 connect_count=excluded.connect_count, updated_at=excluded.updated_at,
                 protocol=excluded.protocol, rdp_settings=excluded.rdp_settings,
                 ssh_settings=excluded.ssh_settings, mac_session=excluded.mac_session,
-                credential_id=excluded.credential_id, apple_high_performance=excluded.apple_high_performance",
+                credential_id=excluded.credential_id, apple_high_performance=excluded.apple_high_performance,
+                gamestream_settings=excluded.gamestream_settings",
             params![
                 profile.id,
                 profile.friendly_name,
@@ -391,6 +393,7 @@ impl Store {
                 profile.mac_session,
                 profile.credential_id.as_deref().filter(|id| !id.is_empty()),
                 profile.apple_high_performance,
+                profile.gamestream_settings,
             ],
         )?;
         tx.execute("DELETE FROM host_tags WHERE host_id = ?1", [&profile.id])?;
@@ -1093,6 +1096,7 @@ fn host_from_row(row: &Row<'_>) -> rusqlite::Result<HostProfile> {
             .unwrap_or_else(|| ProtocolKind::Vnc.as_str().to_string()),
         rdp_settings: row.get("rdp_settings")?,
         ssh_settings: row.get("ssh_settings")?,
+        gamestream_settings: row.get("gamestream_settings")?,
         mac_session: row.get("mac_session")?,
         apple_high_performance: row.get("apple_high_performance")?,
         credential_id: row.get("credential_id")?,
@@ -1881,7 +1885,7 @@ mod tests {
         );
         // Bump deliberately when a migration is added, so that adding one
         // is a decision recorded here rather than a silent schema drift.
-        assert_eq!(MIGRATIONS.len(), 7);
+        assert_eq!(MIGRATIONS.len(), 8);
 
         let got = store
             .get_host("host-uuid-1")
