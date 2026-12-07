@@ -14,7 +14,7 @@ use super::{
     toolbar::SESSION_SHORTCUTS,
     Library,
 };
-use crate::{icons::icon, viewer::Viewer};
+use crate::{icons::icon, metrics::GraphPage, viewer::Viewer};
 
 const SIDE: f32 = 34.;
 const MARGIN: f32 = 8.;
@@ -39,7 +39,10 @@ impl Library {
         let keys = self.catalog.menu == Some(Menu::FloatingKeys(id));
         let immersive = self.catalog.menu == Some(Menu::FloatingImmersive(id));
         let open = self.tabs.active_session_id() == Some(id)
-            && (keys || immersive || self.catalog.menu == Some(Menu::FloatingControls(id)));
+            && (keys
+                || immersive
+                || self.catalog.menu == Some(Menu::FloatingGraphs(id))
+                || self.catalog.menu == Some(Menu::FloatingControls(id)));
         let hint = self.capture_hint(id);
         let palette = self.palette;
         let button = self
@@ -83,7 +86,7 @@ impl Library {
                     this.focus_pane(target, window, cx);
                 }
                 if this.tabs.active_session_id() == Some(id) {
-                    if matches!(this.catalog.menu, Some(Menu::FloatingKeys(owner) | Menu::FloatingImmersive(owner)) if owner == id) {
+                    if matches!(this.catalog.menu, Some(Menu::FloatingKeys(owner) | Menu::FloatingImmersive(owner) | Menu::FloatingGraphs(owner)) if owner == id) {
                         this.catalog.menu = None;
                         cx.notify();
                     } else {
@@ -232,6 +235,41 @@ impl Library {
                         .child("Toggle: Ctrl+Shift+I"),
                 );
         }
+        if self.catalog.menu == Some(Menu::FloatingGraphs(id)) {
+            return panel
+                .child(
+                    menu_item(palette, "graphs-back", "‹  Session controls").on_click(cx.listener(
+                        move |this, _, _, cx| this.toggle_menu(Menu::FloatingControls(id), cx),
+                    )),
+                )
+                .children(
+                    [GraphPage::Basic, GraphPage::Audio, GraphPage::Advanced]
+                        .into_iter()
+                        .filter(|page| {
+                            *page != GraphPage::Audio || viewer.kind() == ProtocolKind::GameStream
+                        })
+                        .map(|page| {
+                            menu_item_body(palette, page.title())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(page.title())
+                                .when(viewer.graphs.page == Some(page), |el| {
+                                    el.child(icon("check", 13., palette.accent))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.tabs.active_session_id() == Some(id) {
+                                        if let Some(viewer) = this.viewer_mut() {
+                                            viewer.graphs.page = Some(page);
+                                            viewer.show_stats = false;
+                                        }
+                                        this.catalog.menu = None;
+                                        cx.notify();
+                                    }
+                                }))
+                        }),
+                );
+        }
         if keys {
             return panel
                 .child(
@@ -292,18 +330,10 @@ impl Library {
                                     .items_center()
                                     .gap_2()
                                     .child(icon("activity", 14., palette.secondary))
-                                    .child("Metrics graphs")
+                                    .child(div().flex_1().child("Metrics graphs"))
+                                    .child("›")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.tabs.active_session_id() == Some(id) {
-                                            this.catalog.menu = None;
-                                            if let Some(viewer) = this.viewer_mut() {
-                                                viewer.graphs.page.get_or_insert(
-                                                    crate::metrics::GraphPage::Basic,
-                                                );
-                                                viewer.show_stats = false;
-                                            }
-                                            cx.notify();
-                                        }
+                                        this.toggle_menu(Menu::FloatingGraphs(id), cx);
                                     })),
                             )
                         },
