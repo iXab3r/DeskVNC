@@ -275,7 +275,7 @@ impl Library {
             let color = rgb(metric.color());
             let mut item = div().flex().items_center().gap_1().text_size(px(10.5));
             if advanced {
-                item = item.py(px(3.)).px_1().child(
+                item = item.flex_wrap().flex_shrink_0().py(px(3.)).px_1().child(
                     div()
                         .size(px(11.))
                         .flex_shrink_0()
