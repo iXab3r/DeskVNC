@@ -17,6 +17,20 @@ use super::{
 };
 use crate::{icons::icon, viewer::Viewer};
 
+pub(super) const SESSION_SHORTCUTS: &[(&str, Command)] = &[
+    (
+        "Send Ctrl+Alt+Del",
+        Command::SendShortcut(Shortcut::ControlAltDelete),
+    ),
+    ("Send Alt+Tab", Command::SendShortcut(Shortcut::AltTab)),
+    (
+        "Send Windows / Super",
+        Command::SendShortcut(Shortcut::Super),
+    ),
+    ("Send Alt+F4", Command::SendShortcut(Shortcut::AltF4)),
+    ("Send Escape", Command::SendShortcut(Shortcut::Escape)),
+];
+
 struct ToolTip {
     label: &'static str,
     palette: Palette,
@@ -47,6 +61,8 @@ impl Menu {
                 | Self::SessionStatus
                 | Self::SessionScale
                 | Self::SessionQuality
+                | Self::FloatingControls(_)
+                | Self::FloatingKeys(_)
                 | Self::SessionKeyboard
                 | Self::SessionPointer
         )
@@ -232,19 +248,7 @@ impl Library {
             "session-keyboard",
             "keyboard",
             "Keyboard",
-            &[
-                (
-                    "Send Ctrl+Alt+Del",
-                    Command::SendShortcut(Shortcut::ControlAltDelete),
-                ),
-                ("Send Alt+Tab", Command::SendShortcut(Shortcut::AltTab)),
-                (
-                    "Send Windows / Super",
-                    Command::SendShortcut(Shortcut::Super),
-                ),
-                ("Send Alt+F4", Command::SendShortcut(Shortcut::AltF4)),
-                ("Send Escape", Command::SendShortcut(Shortcut::Escape)),
-            ],
+            SESSION_SHORTCUTS,
             cx,
         );
         let tool = |id, icon, label, cmd| {
@@ -296,29 +300,33 @@ impl Library {
                 div()
                     .relative()
                     .child(
-                        self.toolbar_button("session-info", "Connection status", show_details)
-                            .child(div().size(px(8.)).rounded_full().bg(rgb(latency_color)))
-                            .child(div().min_w(px(35.)).text_right().child(
-                                latency.map_or_else(|| "–".to_owned(), |ms| format!("{ms:.0}ms")),
-                            ))
-                            .children(
-                                viewer
-                                    .presentation
-                                    .screen_mode
-                                    .as_ref()
-                                    .map(|mode| div().px_1().child(mode.label())),
-                            )
-                            .children(viewer.presentation.boundary_route.map(|direct| {
-                                div()
-                                    .px_1()
-                                    .border_1()
-                                    .border_color(rgb(palette.outline))
-                                    .rounded_sm()
-                                    .child(if direct { "Direct" } else { "Relay" })
-                            }))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_menu(Menu::SessionStatus, cx);
-                            })),
+                        self.toolbar_button(
+                            "session-info",
+                            Some("Connection status"),
+                            show_details,
+                        )
+                        .child(div().size(px(8.)).rounded_full().bg(rgb(latency_color)))
+                        .child(div().min_w(px(35.)).text_right().child(
+                            latency.map_or_else(|| "–".to_owned(), |ms| format!("{ms:.0}ms")),
+                        ))
+                        .children(
+                            viewer
+                                .presentation
+                                .screen_mode
+                                .as_ref()
+                                .map(|mode| div().px_1().child(mode.label())),
+                        )
+                        .children(viewer.presentation.boundary_route.map(|direct| {
+                            div()
+                                .px_1()
+                                .border_1()
+                                .border_color(rgb(palette.outline))
+                                .rounded_sm()
+                                .child(if direct { "Direct" } else { "Relay" })
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_menu(Menu::SessionStatus, cx);
+                        })),
                     )
                     .children(show_details.then(|| {
                         deferred(
@@ -492,14 +500,14 @@ impl Library {
         } else {
             self.palette.secondary
         };
-        self.toolbar_button(id, label, selected)
+        self.toolbar_button(id, Some(label), selected)
             .child(icon(symbol, 14., color))
     }
 
-    fn toolbar_button(
+    pub(super) fn toolbar_button(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: Option<&'static str>,
         selected: bool,
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
@@ -521,7 +529,9 @@ impl Library {
             }))
             .hover(|style| style.bg(rgb(palette.selected)))
             .cursor_pointer()
-            .tooltip(move |_, cx| cx.new(|_| ToolTip { label, palette }).into())
+            .when_some(label, |button, label| {
+                button.tooltip(move |_, cx| cx.new(|_| ToolTip { label, palette }).into())
+            })
     }
 
     fn toolbar_menu(

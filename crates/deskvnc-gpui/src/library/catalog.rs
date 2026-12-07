@@ -72,6 +72,8 @@ pub(super) enum Menu {
     SessionScale,
     SessionQuality,
     SessionKeyboard,
+    FloatingControls(super::tabs::Id),
+    FloatingKeys(super::tabs::Id),
     SessionPointer,
     Os,
     Group,

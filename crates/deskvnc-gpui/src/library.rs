@@ -26,6 +26,7 @@ mod quick_connect;
 mod saved_credentials;
 mod scan_picker;
 mod scrollbar;
+mod session_button;
 mod session_input;
 mod session_overlay;
 mod session_tools;
