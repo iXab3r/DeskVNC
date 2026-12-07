@@ -403,6 +403,7 @@ struct MacWindowState {
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
     last_key_equivalent: Option<KeyDownEvent>,
+    pointer_grab: Option<(Bounds<Pixels>, Point<Pixels>)>,
     synthetic_drag_counter: usize,
     traffic_light_position: Option<Point<Pixels>>,
     transparent_titlebar: bool,
@@ -422,6 +423,24 @@ struct MacWindowState {
 }
 
 impl MacWindowState {
+    fn position_grabbed_pointer(
+        &self,
+        bounds: Bounds<Pixels>,
+        proposed: Point<Pixels>,
+    ) -> anyhow::Result<Point<Pixels>> {
+        use core_graphics::display::CGDisplay;
+        let p = point(
+            proposed.x.clamp(bounds.left(), bounds.right() - px(1.)),
+            proposed.y.clamp(bounds.top(), bounds.bottom() - px(1.)),
+        );
+        let local = NSPoint::new(p.x.0 as f64, (self.content_size().height - p.y).0 as f64);
+        let screen: NSPoint = unsafe { msg_send![self.native_window, convertPointToScreen: local] };
+        let cg = CGPoint::new(screen.x, CGDisplay::main().bounds().size.height - screen.y);
+        CGDisplay::warp_mouse_cursor_position(cg)
+            .map_err(|e| anyhow::anyhow!("Could not position the captured cursor ({e:?})"))?;
+        Ok(p)
+    }
+
     fn move_traffic_light(&self) {
         if let Some(traffic_light_position) = self.traffic_light_position {
             if self.is_fullscreen() {
@@ -706,6 +725,7 @@ impl MacWindow {
                 appearance_changed_callback: None,
                 input_handler: None,
                 last_key_equivalent: None,
+                pointer_grab: None,
                 synthetic_drag_counter: 0,
                 traffic_light_position: titlebar
                     .as_ref()
@@ -951,6 +971,36 @@ impl Drop for MacWindow {
 }
 
 impl PlatformWindow for MacWindow {
+    fn grab_window_input(
+        &self,
+        keyboard: bool,
+        pointer: Option<Bounds<Pixels>>,
+    ) -> anyhow::Result<crate::WindowInputGrab> {
+        use core_graphics::display::CGDisplay;
+        anyhow::ensure!(
+            !keyboard,
+            "Use the native shortcut capture backend on macOS"
+        );
+        let bounds =
+            pointer.ok_or_else(|| anyhow::anyhow!("A pointer capture area is required"))?;
+        let position = self.mouse_position();
+        let mut state = self.0.lock();
+        let p = state.position_grabbed_pointer(bounds, position)?;
+        CGDisplay::associate_mouse_and_mouse_cursor_position(false)
+            .map_err(|e| anyhow::anyhow!("Could not capture the cursor ({e:?})"))?;
+        state.pointer_grab = Some((bounds, p));
+        let weak = Arc::downgrade(&self.0);
+        Ok(crate::WindowInputGrab::new(
+            || crate::WindowGrabStatus::Active,
+            move || {
+                if let Some(state) = weak.upgrade() {
+                    state.lock().pointer_grab = None;
+                }
+                let _ = CGDisplay::associate_mouse_and_mouse_cursor_position(true);
+            },
+        ))
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.as_ref().lock().bounds()
     }
@@ -1782,6 +1832,20 @@ extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
     let event = unsafe { PlatformInput::from_native(native_event, Some(window_height)) };
 
     if let Some(mut event) = event {
+        if let (Some((bounds, previous)), PlatformInput::MouseMove(motion)) =
+            (lock.pointer_grab, &mut event)
+        {
+            let delta = unsafe {
+                point(
+                    px(native_event.deltaX() as f32),
+                    px(native_event.deltaY() as f32),
+                )
+            };
+            if let Ok(p) = lock.position_grabbed_pointer(bounds, previous + delta) {
+                motion.position = p;
+                lock.pointer_grab = Some((bounds, p));
+            }
+        }
         match &mut event {
             PlatformInput::MouseDown(
                 event @ MouseDownEvent {

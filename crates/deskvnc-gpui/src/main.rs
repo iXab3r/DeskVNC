@@ -28,6 +28,10 @@ use std::time::Duration;
 use vnc_store::Store;
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    if let Some(code) = vnc_input_capture::run_window_helper_if_requested() {
+        std::process::exit(code);
+    }
     let mut args = std::env::args().skip(1);
     let command = args.next();
     if command.as_deref() == Some("--gamestream-capture") {

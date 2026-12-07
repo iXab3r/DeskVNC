@@ -508,6 +508,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.end_immersive(cx);
         if self
             .catalog
             .menu

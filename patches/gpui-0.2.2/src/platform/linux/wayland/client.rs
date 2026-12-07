@@ -17,6 +17,7 @@ use collections::HashMap;
 use filedescriptor::Pipe;
 use http_client::Url;
 use smallvec::SmallVec;
+use std::sync::atomic::{AtomicU8, Ordering};
 use util::ResultExt;
 use wayland_backend::client::ObjectId;
 use wayland_backend::protocol::WEnum;
@@ -41,6 +42,12 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 };
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+};
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
+};
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1, zwp_pointer_constraints_v1,
 };
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::{
     self, ZwpPrimarySelectionOfferV1,
@@ -101,6 +108,9 @@ const UNKNOWN_KEYBOARD_LAYOUT_NAME: SharedString = SharedString::new_static("unk
 
 #[derive(Clone)]
 pub struct Globals {
+    pub constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
+    pub shortcuts:
+        Option<zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1>,
     pub qh: QueueHandle<WaylandClientStatePtr>,
     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
     pub compositor: wl_compositor::WlCompositor,
@@ -128,6 +138,8 @@ impl Globals {
         seat: wl_seat::WlSeat,
     ) -> Self {
         Globals {
+            constraints: globals.bind(&qh, 1..=1, ()).ok(),
+            shortcuts: globals.bind(&qh, 1..=1, ()).ok(),
             activation: globals.bind(&qh, 1..=1, ()).ok(),
             compositor: globals
                 .bind(
@@ -195,7 +207,7 @@ pub(crate) struct WaylandClientState {
     globals: Globals,
     gpu_context: BladeContext,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
-    wl_pointer: Option<wl_pointer::WlPointer>,
+    pub(super) wl_pointer: Option<wl_pointer::WlPointer>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
     data_device: Option<wl_data_device::WlDataDevice>,
@@ -934,6 +946,54 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
 }
 
 delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
+delegate_noop!(WaylandClientStatePtr: ignore zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
+delegate_noop!(WaylandClientStatePtr: ignore zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
+
+impl Dispatch<zwp_confined_pointer_v1::ZwpConfinedPointerV1, std::sync::Arc<AtomicU8>>
+    for WaylandClientStatePtr
+{
+    fn event(
+        _: &mut Self,
+        _: &zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        status: &std::sync::Arc<AtomicU8>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_confined_pointer_v1::Event::Confined => status.store(1, Ordering::Release),
+            zwp_confined_pointer_v1::Event::Unconfined => status.store(2, Ordering::Release),
+            _ => {}
+        }
+    }
+}
+
+impl
+    Dispatch<
+        zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        std::sync::Arc<AtomicU8>,
+    > for WaylandClientStatePtr
+{
+    fn event(
+        _: &mut Self,
+        _: &zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        status: &std::sync::Arc<AtomicU8>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Active => {
+                status.store(1, Ordering::Release)
+            }
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Inactive => {
+                status.store(2, Ordering::Release)
+            }
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);

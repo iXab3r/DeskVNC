@@ -42,7 +42,6 @@ use core_foundation::mach_port::{CFMachPort, CFMachPortRef};
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{CGEventFlags, EventField};
 use core_graphics::sys::CGEventRef;
-use crossbeam_channel::Sender;
 use parking_lot::Mutex;
 
 use crate::keymap;
@@ -170,7 +169,7 @@ const STATUS_ACTIVE: u8 = 1;
 const STATUS_PERMISSION: u8 = 2;
 
 struct Shared {
-    tx: Sender<CapturedKey>,
+    on_key: crate::KeyHandler,
     /// Cleared to ask the tap thread to stop swallowing immediately, before
     /// the run loop has had a chance to wind down.
     running: AtomicBool,
@@ -276,13 +275,17 @@ unsafe extern "C" fn tap_callback(
     }
 
     let keysym = keymap::xt_to_keysym(scancode, mods.shift).unwrap_or(0);
-    // `try_send` on an unbounded channel only fails if the receiver is gone; a
-    // full/closed channel must never make the callback block or panic.
-    let _ = shared.tx.try_send(CapturedKey {
+    let key = CapturedKey {
         scancode,
         keysym,
         down,
-    });
+    };
+    // A client callback must not unwind through the WindowServer callback.
+    if std::panic::catch_unwind(AssertUnwindSafe(|| (shared.on_key)(key))).is_err() {
+        shared.running.store(false, Ordering::Relaxed);
+        shared.status.store(STATUS_INACTIVE, Ordering::Relaxed);
+        return event;
+    }
 
     // NULL deletes the event: this is what routes Cmd+Tab to the remote.
     std::ptr::null_mut()
@@ -325,10 +328,10 @@ pub struct MacCapture {
 }
 
 impl MacCapture {
-    pub fn new(tx: Sender<CapturedKey>) -> Self {
+    pub fn new(on_key: crate::KeyHandler) -> Self {
         Self {
             shared: Arc::new(Shared {
-                tx,
+                on_key,
                 running: AtomicBool::new(false),
                 status: AtomicU8::new(STATUS_INACTIVE),
                 flags: AtomicUsize::new(0),
@@ -505,7 +508,7 @@ mod tests {
     #[test]
     fn flags_map_onto_modifiers() {
         let shared = Shared {
-            tx: crossbeam_channel::unbounded().0,
+            on_key: Arc::new(|_| {}),
             running: AtomicBool::new(false),
             status: AtomicU8::new(STATUS_INACTIVE),
             flags: AtomicUsize::new(
@@ -524,8 +527,7 @@ mod tests {
     /// anything, and stopping something that never started must be safe.
     #[test]
     fn lifecycle_without_permission_is_harmless() {
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        let mut capture = MacCapture::new(tx);
+        let mut capture = MacCapture::new(Arc::new(|_| {}));
         assert_eq!(capture.status(), CaptureStatus::Inactive);
         // `start` may legitimately fail (no Accessibility grant in CI) or
         // succeed (granted dev machine); either way `stop` must return the

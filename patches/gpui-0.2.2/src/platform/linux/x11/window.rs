@@ -1147,6 +1147,96 @@ impl X11WindowStatePtr {
 }
 
 impl PlatformWindow for X11Window {
+    fn grab_window_input(
+        &self,
+        keyboard: bool,
+        pointer: Option<Bounds<Pixels>>,
+    ) -> anyhow::Result<crate::WindowInputGrab> {
+        use x11rb::protocol::xfixes;
+        let conn = self.0.xcb.clone();
+        let window = self.0.x_window;
+        let root = self.0.state.borrow().x_root_window;
+        let mut barriers = Vec::new();
+        // Keep ownership even while building the rectangle so a refused edge rolls back earlier ones.
+        let result = (|| -> anyhow::Result<()> {
+            if let Some(bounds) = pointer {
+                let version = xfixes::query_version(&*conn, 5, 0)?.reply()?;
+                anyhow::ensure!(
+                    version.major_version >= 5,
+                    "Pointer confinement requires XFixes 5"
+                );
+                let origin = conn.translate_coordinates(window, root, 0, 0)?.reply()?;
+                let scale = self.scale_factor();
+                let axis = |v: Pixels, start: i16| (v.0 * scale + f32::from(start)).round() as i16;
+                let x = axis(bounds.left(), origin.dst_x).max(0);
+                let y = axis(bounds.top(), origin.dst_y).max(0);
+                let r = axis(bounds.right(), origin.dst_x);
+                let b = axis(bounds.bottom(), origin.dst_y);
+                anyhow::ensure!(r > x && b > y, "The session is outside the visible screen");
+                for (x1, y1, x2, y2) in [(x, y, r, y), (x, b, r, b), (x, y, x, b), (r, y, r, b)] {
+                    let id = conn.generate_id()?;
+                    xfixes::create_pointer_barrier(
+                        &*conn,
+                        id,
+                        root,
+                        x1 as u16,
+                        y1 as u16,
+                        x2 as u16,
+                        y2 as u16,
+                        0u32.into(),
+                        &[],
+                    )?
+                    .check()?;
+                    barriers.push(id);
+                }
+                let pos = conn.query_pointer(root)?.reply()?;
+                if !(x..r).contains(&pos.root_x) || !(y..b).contains(&pos.root_y) {
+                    conn.warp_pointer(
+                        x11rb::NONE,
+                        root,
+                        0,
+                        0,
+                        0,
+                        0,
+                        pos.root_x.clamp(x, r - 1),
+                        pos.root_y.clamp(y, b - 1),
+                    )?
+                    .check()?;
+                }
+            }
+            if keyboard {
+                let reply = conn
+                    .grab_keyboard(
+                        true,
+                        window,
+                        x11rb::CURRENT_TIME,
+                        xproto::GrabMode::ASYNC,
+                        xproto::GrabMode::ASYNC,
+                    )?
+                    .reply()?;
+                anyhow::ensure!(
+                    reply.status == xproto::GrabStatus::SUCCESS,
+                    "The X server refused keyboard capture"
+                );
+            }
+            Ok(())
+        })();
+        let grabbed_keys = keyboard && result.is_ok();
+        let token = crate::WindowInputGrab::new(
+            || crate::WindowGrabStatus::Active,
+            move || {
+                if grabbed_keys {
+                    let _ = conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+                }
+                for id in barriers {
+                    let _ = xfixes::delete_pointer_barrier(&*conn, id);
+                }
+                let _ = conn.flush();
+            },
+        );
+        result.map(|()| token)
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.state.borrow().bounds
     }

@@ -466,6 +466,13 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+    fn grab_window_input(
+        &self,
+        _keyboard: bool,
+        _pointer: Option<Bounds<Pixels>>,
+    ) -> anyhow::Result<crate::WindowInputGrab> {
+        anyhow::bail!("Input capture is unavailable on this window system")
+    }
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;
