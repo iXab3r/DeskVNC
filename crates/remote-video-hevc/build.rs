@@ -18,6 +18,10 @@ fn main() {
         Ok("windows") => {
             cc::Build::new().file("native/nvdec.c").compile("desk_hevc");
         }
+        Ok("linux") if std::env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64") => {
+            cc::Build::new().file("native/nvdec.c").compile("desk_hevc");
+            println!("cargo:rustc-link-lib=dl");
+        }
         _ => {}
     }
 }

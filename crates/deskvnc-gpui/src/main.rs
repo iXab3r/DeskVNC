@@ -4,6 +4,7 @@ mod demo;
 mod frame_image;
 mod gamestream_capture;
 mod gamestream_keys;
+mod gamestream_video;
 #[cfg(windows)]
 mod h264_player;
 mod icons;

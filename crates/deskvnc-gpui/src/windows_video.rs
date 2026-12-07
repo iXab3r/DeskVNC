@@ -47,20 +47,7 @@ impl VideoWorker {
         Self::spawn(adapter, None)
     }
 
-    pub fn gamestream(options: &mut remote_core::ConnectOptions, adapter: u32) -> Result<Self> {
-        let remote_core::options::ProtocolOptions::GameStream(mode) = options.protocol else {
-            anyhow::bail!("Expected GameStream");
-        };
-        anyhow::ensure!(
-            std::env::var_os("DESKVNC_GAMESTREAM_DECODER").is_none_or(|v| v != "software"),
-            "Software decoder selected"
-        );
-        let worker = Self::spawn(adapter, Some(mode.dimensions()))?;
-        options.gamestream_hevc = true;
-        Ok(worker)
-    }
-
-    fn spawn(adapter: u32, hevc_size: Option<(u16, u16)>) -> Result<Self> {
+    pub(super) fn spawn(adapter: u32, hevc_size: Option<(u16, u16)>) -> Result<Self> {
         let (ready, startup) = mpsc::sync_channel(1);
         let (sender, receiver) = mpsc::sync_channel::<Request>(1);
         thread::Builder::new()
@@ -108,8 +95,7 @@ impl VideoWorker {
                             .as_mut()
                             .context("Missing live decoder")?
                             .1
-                            .decode(&unit)
-                            .map(|p| p.map_or(LiveFrame::Buffered, LiveFrame::Picture))
+                            .decode_avc(&unit, request.present)
                             .context("Decoding H.264 to a shared texture")
                     })();
                     if request.reply.send(result).is_err() {
@@ -136,17 +122,7 @@ impl VideoWorker {
         self.submit(update.rect, data.clone(), *reset, true).await
     }
 
-    pub async fn hevc(
-        &mut self,
-        size: (u16, u16),
-        data: Vec<u8>,
-        present: bool,
-    ) -> Result<Option<FrameImage>> {
-        self.submit(Rect::new(0, 0, size.0, size.1), data, false, present)
-            .await
-    }
-
-    async fn submit(
+    pub(super) async fn submit(
         &mut self,
         rect: Rect,
         data: Vec<u8>,

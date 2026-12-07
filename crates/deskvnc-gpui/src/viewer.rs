@@ -258,16 +258,13 @@ impl Viewer {
             device
         });
         #[cfg(windows)]
-        let mut hevc_worker = if kind == ProtocolKind::GameStream {
-            window
-                .windows_adapter_luid()
-                .and_then(|luid| remote_video_windows::LiveDecoder::adapter_index(luid).ok())
-                .and_then(|adapter| {
-                    crate::windows_video::VideoWorker::gamestream(&mut options, adapter).ok()
-                })
-        } else {
-            None
-        };
+        let adapter = (kind == ProtocolKind::GameStream)
+            .then(|| window.windows_adapter_luid())
+            .flatten()
+            .and_then(|luid| remote_video_windows::LiveDecoder::adapter_index(luid).ok());
+        #[cfg(not(windows))]
+        let adapter = None;
+        let mut video = crate::gamestream_video::GameStreamVideo::new(&mut options, adapter);
         options.view_only = true;
         let (handle, mut events) = {
             let _runtime = runtime.enter();
@@ -292,8 +289,6 @@ impl Viewer {
         runtime.spawn(async move {
             let mut view = initial_view;
             let mut desktop = SoftwareDesktop::new(h264);
-            let prefer_hardware = std::env::var_os("DESKVNC_GAMESTREAM_DECODER").is_none_or(|value|value!="software");
-            let mut stream = remote_video_render::stream::StreamDecoder::new(prefer_hardware);
             #[cfg(windows)]
             let mut gpu = None;
             let mut pending = None;
@@ -352,56 +347,52 @@ impl Viewer {
                     SessionEvent::StateChanged(SessionState::Connecting) => gpu = None,
                     _ => {}
                 }
-                #[cfg(windows)]
-                if let SessionEvent::Protocol(ProtocolEvent::GameStreamHevc { size, data }) = event {
-                    if let Some(worker) = &mut hevc_worker {
-                        if view.frame_ready.is_some_and(|ready| ready.elapsed() < VIDEO_REFRESH) {
-                            pending = events.try_recv().ok();
-                        }
-                        let present = !matches!(&pending, Some(SessionEvent::Protocol(ProtocolEvent::GameStreamHevc { .. })));
-                        let started = Instant::now();
-                        let result = worker.hevc(size, data, present).await;
-                        let elapsed = started.elapsed();
-                        work.applied(matches!(result, Ok(Some(_))), elapsed, elapsed);
-                        match result {
-                            Ok(Some(frame)) => {
-                                view.frame = Some(Arc::new(frame));
-                                view.frame_ready = Some(Instant::now());
-                                view.gamestream_decoder = Some("HEVC · D3D11 DXVA");
-                                view.status = "Connected · HEVC · D3D11 DXVA".into();
-                                work.snapshot(Duration::ZERO, 0);
-                                sender.send_replace(view.clone());
+                if let Some(video) = &mut video {
+                    match event {
+                        SessionEvent::StateChanged(SessionState::Connecting) => video.reset(),
+                        SessionEvent::Protocol(ProtocolEvent::GameStreamHevc { size, data }) => {
+                            if view.frame_ready.is_some_and(|ready| ready.elapsed() < VIDEO_REFRESH) {
+                                pending = events.try_recv().ok();
                             }
-                            Ok(None) => {}
-                            Err(error) => {
-                                hevc_worker = None;
-                                view.status = format!("HEVC decoder failed ({error}). Switching to H.264");
-                                sender.send_replace(view.clone());
-                                let _ = session.send(ClientCommand::GameStreamFallbackToH264).await;
+                            let present = !matches!(&pending, Some(SessionEvent::Protocol(ProtocolEvent::GameStreamHevc { .. })));
+                            let started = Instant::now();
+                            match video.hevc(size, data, present).await {
+                                Ok(output) => {
+                                    if apply_stream_output(output, started, &mut view, &mut work, &session) {
+                                        sender.send_replace(view.clone());
+                                    }
+                                }
+                                Err(error) if video.disable_hevc() => {
+                                    view.status = format!("HEVC decoder failed ({error}). Switching to H.264");
+                                    sender.send_replace(view.clone());
+                                    let _ = session.send(ClientCommand::GameStreamFallbackToH264).await;
+                                }
+                                Err(_) => {}
                             }
+                            continue;
                         }
+                        SessionEvent::FramebufferUpdate { rects, .. } => {
+                            if view.frame_ready.is_some_and(|ready| ready.elapsed() < VIDEO_REFRESH) {
+                                pending = events.try_recv().ok();
+                            }
+                            let present = !matches!(&pending, Some(SessionEvent::FramebufferUpdate { .. }));
+                            match decode_stream_frame(video, rects, present, &mut view, &mut work, &session).await {
+                                Ok(true) => { sender.send_replace(view.clone()); }
+                                Ok(false) => {}
+                                Err(error) => {
+                                    view.status = error.to_string();
+                                    view.closed = true;
+                                    session.shutdown();
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        _ => {}
                     }
-                    continue;
                 }
                 let high_performance = matches!(view.screen_mode, Some(remote_core::VncScreenMode::HighPerformance));
                 let result = if let SessionEvent::FramebufferUpdate { rects, mut damage } = event {
-                    if kind == ProtocolKind::GameStream {
-                        if view.frame_ready.is_some_and(|ready| ready.elapsed() < VIDEO_REFRESH) {
-                            pending = events.try_recv().ok();
-                        }
-                        let present = !matches!(&pending, Some(SessionEvent::FramebufferUpdate { .. }));
-                        match decode_stream_frame(&mut stream, rects, present, &mut view, &mut work, &session) {
-                            Ok(true) => { sender.send_replace(view.clone()); }
-                            Ok(false) => {}
-                            Err(error) => {
-                                view.status = error.to_string();
-                                view.closed = true;
-                                session.shutdown();
-                                break;
-                            }
-                        }
-                        continue;
-                    }
                     #[cfg(windows)]
                     let mut rects = rects;
                     #[cfg(windows)]
@@ -1036,15 +1027,14 @@ fn apply_measured(
     update
 }
 
-fn decode_stream_frame(
-    decoder: &mut remote_video_render::stream::StreamDecoder,
+async fn decode_stream_frame(
+    decoder: &mut crate::gamestream_video::GameStreamVideo,
     rects: Vec<remote_core::DecodedRect>,
     present: bool,
     view: &mut Presentation,
     work: &mut WorkMeter,
     session: &remote_core::SessionHandle,
 ) -> anyhow::Result<bool> {
-    use remote_video_render::stream::StreamFrame;
     let mut changed = false;
     for frame in rects {
         let size = (frame.rect.width, frame.rect.height);
@@ -1056,46 +1046,46 @@ fn decode_stream_frame(
             anyhow::bail!("Unexpected GameStream frame format");
         };
         let started = Instant::now();
-        let picture = match decoder.decode_frame(&data, size, present) {
-            Ok(StreamFrame::Reference) => {
-                let elapsed = started.elapsed();
-                work.applied(false, elapsed, elapsed);
-                continue;
-            }
-            Ok(StreamFrame::Picture(picture)) => Some(picture),
-            Ok(StreamFrame::AwaitingPicture) => None,
-            Err(_) => {
-                // A missing reference affects later P pictures too. Wait for
-                // the independent picture requested on the control channel.
-                decoder.await_keyframe();
-                view.status = "Waiting for a GameStream keyframe".into();
-                changed = true;
-                None
-            }
-        };
-        if let Some(picture) = picture {
-            changed = true;
-            let (backend, copied) = match &picture {
-                #[cfg(target_os = "macos")]
-                remote_video_render::stream::Picture::Surface(_) => ("H.264 · VideoToolbox", 0),
-                remote_video_render::stream::Picture::Rgba(rgba) => {
-                    ("H.264 · OpenH264 CPU", rgba.len())
-                }
-            };
-            let decoded = Instant::now();
-            view.frame = Some(Arc::new(FrameImage::from_picture(size.0, size.1, picture)));
+        let output = decoder.avc(&data, size, present).await?;
+        changed |= apply_stream_output(output, started, view, work, session);
+    }
+    Ok(changed)
+}
+
+fn apply_stream_output(
+    output: crate::gamestream_video::Output,
+    started: Instant,
+    view: &mut Presentation,
+    work: &mut WorkMeter,
+    session: &remote_core::SessionHandle,
+) -> bool {
+    use crate::gamestream_video::Output;
+    let elapsed = started.elapsed();
+    match output {
+        Output::Picture {
+            frame,
+            backend,
+            copied,
+            snapshot,
+        } => {
+            let decode = elapsed.saturating_sub(snapshot);
+            work.applied(true, decode, decode);
+            work.snapshot(snapshot, copied);
+            view.frame = Some(Arc::new(frame));
             view.frame_ready = Some(Instant::now());
             view.gamestream_decoder = Some(backend);
             view.status = format!("Connected · {backend}");
-            work.snapshot(decoded.elapsed(), copied);
-            work.applied(
-                true,
-                decoded.duration_since(started),
-                decoded.duration_since(started),
-            );
-        } else {
-            let _ = session.try_send(remote_core::ClientCommand::Refresh);
+            true
+        }
+        Output::Consumed => {
+            work.applied(false, elapsed, elapsed);
+            false
+        }
+        Output::NeedKeyframe => {
+            work.applied(false, elapsed, elapsed);
+            let _ = session.try_send(ClientCommand::Refresh);
+            view.status = "Waiting for a GameStream keyframe".into();
+            true
         }
     }
-    Ok(changed)
 }

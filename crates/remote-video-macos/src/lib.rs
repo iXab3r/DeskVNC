@@ -5,11 +5,13 @@ use core_foundation::base::TCFType;
 use core_video::pixel_buffer::{
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, CVPixelBuffer, CVPixelBufferRef,
 };
+use remote_video_decode::hevc::{DecodeError, HevcAnnexB};
 use remote_video_decode::{H264AccessUnit, H264Error};
 use std::{ffi::c_void, ptr::NonNull};
 
 extern "C" {
-    fn desktop_vt_new(sps: *const u8, ns: usize, pps: *const u8, np: usize) -> *mut c_void;
+    fn desktop_vt_new(sets: *const *const u8, sizes: *const usize, count: usize) -> *mut c_void;
+    fn desktop_vt_hevc_supported() -> bool;
     fn desktop_vt_decode(decoder: *mut c_void, bytes: *const u8, len: usize) -> CVPixelBufferRef;
     fn desktop_vt_free(decoder: *mut c_void);
     fn desktop_vt_rgba(image: CVPixelBufferRef, out: *mut u8, w: usize, h: usize) -> bool;
@@ -103,33 +105,77 @@ impl Decoder {
             if !unit.can_start_decoder() {
                 return Ok(None);
             }
-            // SAFETY: both parameter sets are live for format creation.
-            let ptr = unsafe { desktop_vt_new(sps.as_ptr(), sps.len(), pps.as_ptr(), pps.len()) };
-            self.session = Some(Session(NonNull::new(ptr).ok_or_else(|| {
-                H264Error::Decode("Hardware H.264 decoder unavailable".into())
-            })?));
+            self.session =
+                Some(Session::new([sps, pps]).ok_or_else(|| {
+                    H264Error::Decode("Hardware H.264 decoder unavailable".into())
+                })?);
             self.sps = sps.to_vec();
             self.pps = pps.to_vec();
         }
         let Some(session) = self.session.as_mut() else {
             return Ok(None);
         };
-        // SAFETY: the decoder copies the sample and transfers one retained image.
-        let ptr = unsafe {
-            desktop_vt_decode(session.0.as_ptr(), self.sample.as_ptr(), self.sample.len())
-        };
-        if ptr.is_null() {
+        let result = session.decode(&self.sample, unit.size());
+        if result.is_err() {
             self.session = None;
+        }
+        result.map(Some)
+    }
+}
+
+impl Session {
+    fn new<const N: usize>(sets: [&[u8]; N]) -> Option<Self> {
+        let pointers = sets.map(<[u8]>::as_ptr);
+        let lengths = sets.map(<[u8]>::len);
+        // CoreMedia copies the parameter sets into the format description.
+        NonNull::new(unsafe { desktop_vt_new(pointers.as_ptr(), lengths.as_ptr(), N) }).map(Self)
+    }
+
+    fn decode(&mut self, sample: &[u8], size: (u16, u16)) -> Result<Surface, H264Error> {
+        // SAFETY: the decoder copies the sample and transfers one retained image.
+        let ptr = unsafe { desktop_vt_decode(self.0.as_ptr(), sample.as_ptr(), sample.len()) };
+        if ptr.is_null() {
             return Err(H264Error::MissingPicture);
         }
         let buffer: CVPixelBuffer = unsafe { TCFType::wrap_under_create_rule(ptr) };
-        if (buffer.get_width(), buffer.get_height())
-            != (usize::from(unit.size().0), usize::from(unit.size().1))
+        if (buffer.get_width(), buffer.get_height()) != (usize::from(size.0), usize::from(size.1))
             || buffer.get_pixel_format() != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         {
-            self.session = None;
             return Err(H264Error::Geometry);
         }
-        Ok(Some(Surface(buffer)))
+        Ok(Surface(buffer))
+    }
+}
+
+/// One low-delay HEVC Main stream on hardware VideoToolbox.
+#[derive(Default)]
+pub struct HevcDecoder {
+    session: Option<Session>,
+    sets: [Vec<u8>; 3],
+    size: Option<(u16, u16)>,
+    sample: Vec<u8>,
+}
+
+impl HevcDecoder {
+    pub fn supported() -> bool {
+        unsafe { desktop_vt_hevc_supported() }
+    }
+
+    pub fn decode(&mut self, unit: &HevcAnnexB<'_>) -> Result<Surface, DecodeError> {
+        let sets = unit.parameters();
+        if self.size != Some(unit.size()) || (!sets[0].is_empty() && sets != self.sets) {
+            if !unit.independent() {
+                return Err(DecodeError::Invalid);
+            }
+            self.session = Some(Session::new(sets).ok_or(DecodeError::Unavailable)?);
+            self.sets = sets.map(<[u8]>::to_vec);
+            self.size = Some(unit.size());
+        }
+        unit.write_sample(&mut self.sample);
+        self.session
+            .as_mut()
+            .ok_or(DecodeError::Invalid)?
+            .decode(&self.sample, unit.size())
+            .map_err(|_| DecodeError::Invalid)
     }
 }

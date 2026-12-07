@@ -38,6 +38,94 @@ fn hevc_main_checks_geometry_picture_boundaries_and_random_access() {
     assert!(HevcAnnexB::parse(idr_720(), size).is_err());
 }
 
+// x265 8-bit Main, one IDR and four P pictures. A bright rectangle moves
+// 32 pixels per frame across a 256x144 dark background.
+fn hevc_motion() -> Vec<&'static [u8]> {
+    let bytes = include_bytes!("fixtures/gamestream-motion.hevc");
+    let starts: Vec<_> = bytes
+        .windows(6)
+        .enumerate()
+        .filter_map(|(i, b)| (b == [0, 0, 0, 1, 70, 1]).then_some(i))
+        .chain(std::iter::once(bytes.len()))
+        .collect();
+    assert_eq!(starts.len(), 6);
+    starts.windows(2).map(|p| &bytes[p[0]..p[1]]).collect()
+}
+
+#[test]
+fn hevc_main_builds_a_coremedia_sample_with_separate_parameter_sets() {
+    use remote_video_decode::hevc::HevcAnnexB;
+    let mut sample = vec![255; 64];
+    for (i, bytes) in hevc_motion().into_iter().enumerate() {
+        let unit = HevcAnnexB::parse(bytes, (256, 144)).unwrap();
+        assert_eq!(unit.independent(), i == 0);
+        let sets = unit.parameters();
+        if i == 0 {
+            assert_eq!(sets.map(|n| n[0] >> 1), [32, 33, 34]);
+        } else {
+            assert!(sets.iter().all(|n| n.is_empty()));
+        }
+        unit.write_sample(&mut sample);
+        // Fixture has one VCL NAL per access unit.
+        assert_eq!(
+            u32::from_be_bytes(sample[..4].try_into().unwrap()) as usize,
+            sample.len() - 4
+        );
+        assert!(sample[4] >> 1 <= 31);
+        assert!(bytes.ends_with(&sample[4..]));
+    }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", target_pointer_width = "64")
+))]
+#[test]
+#[ignore = "requires a hardware HEVC Main decoder (VideoToolbox or Linux NVDEC)"]
+fn hardware_hevc_main_preserves_motion_across_reference_only_frames() {
+    use remote_video_decode::hevc::HevcAnnexB;
+    let size = (256, 144);
+    #[cfg(target_os = "macos")]
+    let mut decoder = {
+        assert!(remote_video_macos::HevcDecoder::supported());
+        remote_video_macos::HevcDecoder::default()
+    };
+    #[cfg(target_os = "linux")]
+    let mut decoder = remote_video_hevc::nvdec::Decoder::open(size).unwrap();
+    let frames = hevc_motion();
+    let delta = HevcAnnexB::parse(frames[1], size).unwrap();
+    #[cfg(target_os = "macos")]
+    assert!(decoder.decode(&delta).is_err());
+    #[cfg(target_os = "linux")]
+    assert!(decoder.decode(&delta, true).is_err());
+    for (i, bytes) in frames.into_iter().enumerate() {
+        let unit = HevcAnnexB::parse(bytes, size).unwrap();
+        let present = i % 2 == 0;
+        #[cfg(target_os = "macos")]
+        let pixels = {
+            let surface = decoder.decode(&unit).unwrap();
+            present.then(|| surface.rgba().unwrap())
+        };
+        #[cfg(target_os = "linux")]
+        let pixels = decoder.decode(&unit, present).unwrap();
+        assert_eq!(pixels.is_some(), present);
+        if let Some(pixels) = pixels {
+            assert_eq!(pixels.len(), 256 * 144 * 4);
+            for x in (4..256).step_by(8) {
+                let p = &pixels[(64 * 256 + x) * 4..][..4];
+                let bright = (16 + i * 32..80 + i * 32).contains(&x);
+                assert!(
+                    p[..3]
+                        .iter()
+                        .all(|&v| if bright { v > 170 } else { v < 75 }),
+                    "frame {i}, x={x}, pixel={p:?}"
+                );
+                assert_eq!(p[3], 255);
+            }
+        }
+    }
+}
+
 async fn server(response: String) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
