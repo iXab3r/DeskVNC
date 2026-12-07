@@ -19,14 +19,17 @@ void desktop_vt_free(DesktopDecoder *d) {
     free(d);
 }
 
-DesktopDecoder *desktop_vt_new(const uint8_t *sps, size_t ns, const uint8_t *pps, size_t np) {
+bool desktop_vt_hevc_supported(void) {
+    return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
+}
+
+DesktopDecoder *desktop_vt_new(const uint8_t *const *sets, const size_t *sizes, size_t count) {
     @autoreleasepool {
         DesktopDecoder *d = calloc(1, sizeof(*d));
         if (!d) return NULL;
-        const uint8_t *sets[] = {sps, pps};
-        size_t sizes[] = {ns, np};
-        OSStatus status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-            NULL, 2, sets, sizes, 4, &d->format);
+        OSStatus status = count == 3
+            ? CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, count, sets, sizes, 4, NULL, &d->format)
+            : CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, count, sets, sizes, 4, &d->format);
         if (!status) {
             NSDictionary *spec = @{(__bridge NSString *)kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: @YES};
             NSDictionary *attrs = @{

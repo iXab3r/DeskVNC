@@ -28,6 +28,7 @@ remote-terminal = { path = "../remote-terminal" }
 ssh-core = { path = "../ssh-core" }
 ssh-transport = { path = "../ssh-transport" }
 parking_lot.workspace = true
+remote-video-decode = { path = "../remote-video-decode" }
 remote-video-render = { path = "../remote-video-render", features = ["streaming"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -48,5 +49,10 @@ ring = "0.17"
 hex.workspace = true
 raw-window-handle = "0.6"
 vnc-input-capture = { path = "../vnc-input-capture" }
-remote-video-decode = { path = "../remote-video-decode" }
 remote-video-windows = { path = "../remote-video-windows" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+remote-video-macos = { path = "../remote-video-macos" }
+
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+remote-video-hevc = { path = "../remote-video-hevc" }

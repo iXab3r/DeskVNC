@@ -228,3 +228,33 @@ fn hardware_hevc_main_presents_shared_textures_through_a_burst() {
     }
     assert!(pictures > 0 && references > 0);
 }
+
+#[test]
+#[ignore = "requires a Windows DXVA H.264 decoder"]
+fn gamestream_avc_uses_reference_only_pictures_before_presenting_motion() {
+    use crate::h264_fixture::{assert_window_position, moving_window, MOVING_SIZE};
+    use remote_video_decode::H264AccessUnit;
+    use remote_video_windows::{LiveDecoder, LiveFrame};
+
+    let mut decoder = LiveDecoder::new(MOVING_SIZE, 0).unwrap();
+    let mut outputs = 0;
+    let mut references = 0;
+    for (i, bytes) in moving_window().into_iter().enumerate() {
+        let present = i % 2 == 0;
+        let unit = H264AccessUnit::parse(bytes, MOVING_SIZE).unwrap();
+        match decoder.decode_avc(&unit, present).unwrap() {
+            LiveFrame::Buffered => continue,
+            LiveFrame::Reference => {
+                assert!(!present);
+                references += 1;
+            }
+            LiveFrame::Picture(frame) => {
+                assert!(present);
+                assert_ne!(frame.shared_handle(), 0);
+                assert_window_position(&frame.read_bgra().unwrap(), outputs);
+            }
+        }
+        outputs += 1;
+    }
+    assert!(outputs > references && references > 0);
+}

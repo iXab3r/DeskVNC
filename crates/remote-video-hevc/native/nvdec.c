@@ -1,22 +1,36 @@
 // NVDEC ABI headers from nv-codec-headers n12.1.14.0, commit 1889e62.
-// Load the display driver's libraries from the Windows system directory.
+// Resolve the installed display driver's decode API at runtime.
 #include "nvcodec/dynlink_cuda.h"
 #include "nvcodec/dynlink_nvcuvid.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
+typedef HMODULE Library;
+#define SYMBOL GetProcAddress
+#define CLOSE_LIBRARY FreeLibrary
+#else
+#include <dlfcn.h>
+typedef void *Library;
+#define SYMBOL dlsym
+#define CLOSE_LIBRARY dlclose
+#endif
 
 #define CUDA_FUNCTIONS(X)                                                      \
   X(cuInit)                                                                    \
-  X(cuDeviceGetCount) X(cuDeviceGet) X(cuCtxCreate_v2) X(cuCtxDestroy_v2)      \
-      X(cuCtxPushCurrent_v2) X(cuCtxPopCurrent_v2) X(cuMemcpy2D_v2)
+  X(cuDeviceGetCount)                                                          \
+  X(cuDeviceGet) X(cuCtxCreate_v2) X(cuCtxDestroy_v2) X(cuCtxPushCurrent_v2)   \
+      X(cuCtxPopCurrent_v2) X(cuMemcpy2D_v2)
 #define VIDEO_FUNCTIONS(X)                                                     \
   X(cuvidGetDecoderCaps)                                                       \
-  X(cuvidCreateDecoder) X(cuvidDestroyDecoder) X(cuvidCreateVideoParser)       \
-      X(cuvidDestroyVideoParser) X(cuvidParseVideoData) X(cuvidDecodePicture)  \
-          X(cuvidMapVideoFrame64) X(cuvidUnmapVideoFrame64)
+  X(cuvidCreateDecoder)                                                        \
+  X(cuvidDestroyDecoder) X(cuvidCreateVideoParser) X(cuvidDestroyVideoParser)  \
+      X(cuvidParseVideoData) X(cuvidDecodePicture) X(cuvidMapVideoFrame64)     \
+          X(cuvidUnmapVideoFrame64)
 typedef struct {
-  HMODULE cuda, video;
+  Library cuda, video;
+  cudaVideoChromaFormat chroma;
+  cudaVideoSurfaceFormat format;
 #define DECLARE(name) t##name *name;
   CUDA_FUNCTIONS(DECLARE)
   VIDEO_FUNCTIONS(DECLARE)
@@ -31,8 +45,7 @@ typedef struct {
 
 static int CUDAAPI sequence(void *opaque, CUVIDEOFORMAT *f) {
   Decoder *d = opaque;
-  if (f->codec != cudaVideoCodec_HEVC ||
-      f->chroma_format != cudaVideoChromaFormat_444 ||
+  if (f->codec != cudaVideoCodec_HEVC || f->chroma_format != d->chroma ||
       f->bit_depth_luma_minus8 || f->bit_depth_chroma_minus8 ||
       !f->progressive_sequence || f->display_area.left || f->display_area.top ||
       f->display_area.right != (int)d->width ||
@@ -54,7 +67,7 @@ static int CUDAAPI sequence(void *opaque, CUVIDEOFORMAT *f) {
   cfg.display_area.bottom = (short)d->height;
   cfg.ulTargetWidth = d->width;
   cfg.ulTargetHeight = d->height;
-  cfg.OutputFormat = cudaVideoSurfaceFormat_YUV444;
+  cfg.OutputFormat = d->format;
   cfg.ulNumOutputSurfaces = 1;
   cfg.ulNumDecodeSurfaces = d->surfaces = f->min_num_decode_surfaces;
   return d->cuvidCreateDecoder(&d->decoder, &cfg) == CUDA_SUCCESS ? d->surfaces
@@ -70,8 +83,12 @@ static unsigned char clamp_byte(int v) {
 }
 static int CUDAAPI display(void *opaque, CUVIDPARSERDISPINFO *p) {
   Decoder *d = opaque;
-  if (!p || !p->progressive_frame || !d->output || d->painted)
+  if (!p || !p->progressive_frame || d->painted)
     return 0;
+  if (!d->output) {
+    d->painted = 1;
+    return 1;
+  }
   CUVIDPROCPARAMS params = {0};
   params.progressive_frame = 1;
   unsigned pitch = 0;
@@ -87,7 +104,8 @@ static int CUDAAPI display(void *opaque, CUVIDPARSERDISPINFO *p) {
   copy.dstMemoryType = CU_MEMORYTYPE_HOST;
   copy.dstHost = d->planes;
   copy.dstPitch = copy.WidthInBytes = d->width;
-  copy.Height = (size_t)d->height * 3;
+  int nv12 = d->format == cudaVideoSurfaceFormat_NV12;
+  copy.Height = nv12 ? d->height + d->height / 2 : d->height * 3;
   CUresult result = d->cuMemcpy2D_v2(&copy);
   if (d->cuvidUnmapVideoFrame64(d->decoder, device) || result)
     return 0;
@@ -101,14 +119,19 @@ static int CUDAAPI display(void *opaque, CUVIDPARSERDISPINFO *p) {
     gv = gv * 255 / 224;
     bu = bu * 255 / 224;
   }
-  for (size_t i = 0; i < area; i++) {
-    int y = d->planes[i], u = (int)d->planes[area + i] - 128,
-        v = (int)d->planes[area * 2 + i] - 128;
-    y = (d->full_range ? 256 * y : 298 * (y - 16)) + 128;
-    d->output[4 * i] = clamp_byte((y + rv * v) >> 8);
-    d->output[4 * i + 1] = clamp_byte((y - gu * u - gv * v) >> 8);
-    d->output[4 * i + 2] = clamp_byte((y + bu * u) >> 8);
-    d->output[4 * i + 3] = 255;
+  for (unsigned row = 0; row < d->height; row++) {
+    size_t base = (size_t)row * d->width;
+    size_t uv_base = nv12 ? (size_t)(row / 2) * d->width : base;
+    for (unsigned col = 0; col < d->width; col++) {
+      size_t i = base + col, uv = uv_base + (nv12 ? col & ~1u : col);
+      int y = d->planes[i], u = (int)d->planes[area + uv] - 128;
+      int v = (int)d->planes[area + uv + (nv12 ? 1 : area)] - 128;
+      y = (d->full_range ? 256 * y : 298 * (y - 16)) + 128;
+      d->output[4 * i] = clamp_byte((y + rv * v) >> 8);
+      d->output[4 * i + 1] = clamp_byte((y - gu * u - gv * v) >> 8);
+      d->output[4 * i + 2] = clamp_byte((y + bu * u) >> 8);
+      d->output[4 * i + 3] = 255;
+    }
   }
   d->painted = 1;
   return 1;
@@ -129,30 +152,34 @@ void desk_hevc_close(Decoder *d) {
     d->cuCtxDestroy_v2(d->context);
   }
   if (d->video)
-    FreeLibrary(d->video);
+    CLOSE_LIBRARY(d->video);
   if (d->cuda)
-    FreeLibrary(d->cuda);
+    CLOSE_LIBRARY(d->cuda);
   free(d->planes);
   free(d);
 }
 
-Decoder *desk_hevc_open(unsigned w, unsigned h,
-                        const unsigned char *const *sets,
-                        const size_t *lengths) {
-  (void)sets;
-  (void)lengths;
+static Decoder *open_decoder(unsigned w, unsigned h, int main420) {
   Decoder *d = calloc(1, sizeof(*d));
   if (!d)
     return NULL;
+  d->chroma = main420 ? cudaVideoChromaFormat_420 : cudaVideoChromaFormat_444;
+  d->format =
+      main420 ? cudaVideoSurfaceFormat_NV12 : cudaVideoSurfaceFormat_YUV444;
+#ifdef _WIN32
   d->cuda = LoadLibraryExW(L"nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
   d->video = LoadLibraryExW(L"nvcuvid.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+  d->cuda = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+  d->video = dlopen("libnvcuvid.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
   if (!d->cuda || !d->video)
     goto fail;
 #define LOAD_CUDA(name)                                                        \
-  if (!(d->name = (t##name *)GetProcAddress(d->cuda, #name)))                  \
+  if (!(d->name = (t##name *)SYMBOL(d->cuda, #name)))                          \
     goto fail;
 #define LOAD_VIDEO(name)                                                       \
-  if (!(d->name = (t##name *)GetProcAddress(d->video, #name)))                 \
+  if (!(d->name = (t##name *)SYMBOL(d->video, #name)))                         \
     goto fail;
   CUDA_FUNCTIONS(LOAD_CUDA)
   VIDEO_FUNCTIONS(LOAD_VIDEO)
@@ -166,7 +193,7 @@ Decoder *desk_hevc_open(unsigned w, unsigned h,
       continue;
     CUVIDDECODECAPS caps = {0};
     caps.eCodecType = cudaVideoCodec_HEVC;
-    caps.eChromaFormat = cudaVideoChromaFormat_444;
+    caps.eChromaFormat = d->chroma;
     CUVIDPARSERPARAMS p = {0};
     p.CodecType = cudaVideoCodec_HEVC;
     p.ulMaxNumDecodeSurfaces = 1;
@@ -175,9 +202,9 @@ Decoder *desk_hevc_open(unsigned w, unsigned h,
     p.pfnDecodePicture = picture;
     p.pfnDisplayPicture = display;
     if (!d->cuvidGetDecoderCaps(&caps) && caps.bIsSupported &&
-        (caps.nOutputFormatMask & (1u << cudaVideoSurfaceFormat_YUV444)) &&
-        w >= caps.nMinWidth && w <= caps.nMaxWidth && h >= caps.nMinHeight &&
-        h <= caps.nMaxHeight)
+        (caps.nOutputFormatMask & (1u << d->format)) && w >= caps.nMinWidth &&
+        w <= caps.nMaxWidth && h >= caps.nMinHeight && h <= caps.nMaxHeight &&
+        ((w + 15) / 16) * ((h + 15) / 16) <= caps.nMaxMBCount)
       d->cuvidCreateVideoParser(&d->parser, &p);
     CUcontext popped;
     d->cuCtxPopCurrent_v2(&popped);
@@ -190,12 +217,42 @@ Decoder *desk_hevc_open(unsigned w, unsigned h,
     goto fail;
   d->width = w;
   d->height = h;
-  d->planes = malloc((size_t)w * h * 3);
+  size_t area = (size_t)w * h;
+  d->planes = malloc(main420 ? area + area / 2 : area * 3);
   if (d->planes)
     return d;
 fail:
   desk_hevc_close(d);
   return NULL;
+}
+
+static int decode_annex(Decoder *d, const unsigned char *data, size_t length,
+                        unsigned char *pixels) {
+  int result = -1;
+  if (!d->cuCtxPushCurrent_v2(d->context)) {
+    CUVIDSOURCEDATAPACKET packet = {0};
+    packet.flags = CUVID_PKT_ENDOFPICTURE;
+    packet.payload = data;
+    packet.payload_size = (unsigned long)length;
+    d->painted = 0;
+    d->output = pixels;
+    result = d->cuvidParseVideoData(d->parser, &packet);
+    d->output = NULL;
+    if (!result && !d->painted)
+      result = -1;
+    CUcontext popped;
+    d->cuCtxPopCurrent_v2(&popped);
+  }
+  return result;
+}
+
+#ifdef _WIN32
+Decoder *desk_hevc_open(unsigned w, unsigned h,
+                        const unsigned char *const *sets,
+                        const size_t *lengths) {
+  (void)sets;
+  (void)lengths;
+  return open_decoder(w, h, 0);
 }
 
 int desk_hevc_decode(Decoder *d, const unsigned char *data, size_t length,
@@ -214,21 +271,19 @@ int desk_hevc_decode(Decoder *d, const unsigned char *data, size_t length,
     memcpy(annex + offset + 4, p + 4, n);
     offset += 4 + n;
   }
-  int result = -1;
-  if (offset == length && !d->cuCtxPushCurrent_v2(d->context)) {
-    CUVIDSOURCEDATAPACKET packet = {0};
-    packet.flags = CUVID_PKT_ENDOFPICTURE;
-    packet.payload = annex;
-    packet.payload_size = (unsigned long)length;
-    d->painted = 0;
-    d->output = pixels;
-    result = d->cuvidParseVideoData(d->parser, &packet);
-    d->output = NULL;
-    if (!result && !d->painted)
-      result = -1;
-    CUcontext popped;
-    d->cuCtxPopCurrent_v2(&popped);
-  }
+  int result = offset == length ? decode_annex(d, annex, length, pixels) : -1;
   free(annex);
   return result;
 }
+#else
+Decoder *desk_nvdec_main_open(unsigned w, unsigned h) {
+  if (!w || !h || ((w | h) & 1) || w > 4096 || h > 2160)
+    return NULL;
+  return open_decoder(w, h, 1);
+}
+
+int desk_nvdec_main_decode(Decoder *d, const unsigned char *data, size_t length,
+                           unsigned char *pixels) {
+  return decode_annex(d, data, length, pixels);
+}
+#endif

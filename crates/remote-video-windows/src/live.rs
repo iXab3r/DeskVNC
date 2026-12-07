@@ -179,17 +179,20 @@ impl LiveDecoder {
         let device = Device::open(adapter)?;
         let target = Target::new(&device, (w.into(), h.into()))?;
         unsafe {
-            if hevc {
-                let vd: ID3D11VideoDevice = device.raw.cast()?;
-                ensure!(
-                    vd.CheckVideoDecoderFormat(
-                        &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
-                        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12
-                    )?
-                    .as_bool(),
-                    "Adapter does not support HEVC Main NV12"
-                );
-            }
+            let vd: ID3D11VideoDevice = device.raw.cast()?;
+            let profile = if hevc {
+                D3D11_DECODER_PROFILE_HEVC_VLD_MAIN
+            } else {
+                D3D11_DECODER_PROFILE_H264_VLD_NOFGT
+            };
+            ensure!(
+                vd.CheckVideoDecoderFormat(
+                    &profile,
+                    windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12
+                )?
+                .as_bool(),
+                "Adapter does not support the requested video decoder with NV12 output"
+            );
             let transform: IMFTransform = if hevc {
                 hevc_transform()?
             } else {
@@ -262,6 +265,13 @@ impl LiveDecoder {
     }
 
     pub fn decode(&mut self, unit: &H264AccessUnit<'_>) -> Result<Option<GpuPicture>> {
+        Ok(match self.decode_avc(unit, true)? {
+            LiveFrame::Picture(picture) => Some(picture),
+            _ => None,
+        })
+    }
+
+    pub fn decode_avc(&mut self, unit: &H264AccessUnit<'_>, present: bool) -> Result<LiveFrame> {
         ensure!(
             !self.hevc
                 && unit.size() == self.size
@@ -269,12 +279,7 @@ impl LiveDecoder {
                 && (self.started || unit.can_start_decoder()),
             "Expected a validated, decodable H.264 picture"
         );
-        Ok(
-            match self.submit(unit.bytes(), unit.can_start_decoder(), true)? {
-                LiveFrame::Picture(picture) => Some(picture),
-                _ => None,
-            },
-        )
+        self.submit(unit.bytes(), unit.can_start_decoder(), present)
     }
 
     pub fn decode_hevc(&mut self, unit: &HevcAnnexB<'_>, present: bool) -> Result<LiveFrame> {

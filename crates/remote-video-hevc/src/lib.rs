@@ -111,3 +111,6 @@ pub fn available() -> bool {
             .is_ok_and(|pixels| pixels[0] > 170 && pixels[1] < 90 && pixels[2] < 90)
     })
 }
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod nvdec;

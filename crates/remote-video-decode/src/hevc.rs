@@ -10,7 +10,7 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid => f.write_str("invalid HEVC picture or geometry"),
-            Self::Unavailable => f.write_str("hardware HEVC 4:4:4 decoder unavailable"),
+            Self::Unavailable => f.write_str("hardware HEVC decoder unavailable"),
             Self::Platform(status) => write!(f, "HEVC decoder error {status}"),
         }
     }
@@ -228,26 +228,25 @@ impl<'a> HevcAnnexB<'a> {
         {
             return Err(invalid);
         }
-        let mut starts = data
-            .windows(3)
-            .enumerate()
-            .filter_map(|(i, b)| (b == [0, 0, 1]).then_some(i))
-            .peekable();
-        if starts
-            .peek()
-            .is_none_or(|&i| data[..i].iter().any(|&b| b != 0))
-        {
-            return Err(invalid);
-        }
-        let nals = std::iter::from_fn(|| {
-            let start = starts.next()? + 3;
-            let end = starts.peek().copied().unwrap_or(data.len());
-            let bytes = &data[start..end];
-            let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-            Some(Ok(&bytes[..end]))
-        });
+        let nals = annex_nals(data).ok_or(invalid)?.map(Ok);
         Ok(Self(AccessUnit::validate(data, size, nals, 1)?))
     }
+    pub fn parameters(&self) -> [&'a [u8]; 3] {
+        self.0.parameters()
+    }
+
+    /// Convert one validated Annex B picture to a CoreMedia sample. Parameter
+    /// sets are supplied separately in the format description.
+    pub fn write_sample(&self, sample: &mut Vec<u8>) {
+        sample.clear();
+        for nal in annex_nals(self.bytes()).expect("validated Annex B framing") {
+            if matches!(nal[0] >> 1, 0..=31 | 39 | 40) {
+                sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+                sample.extend_from_slice(nal);
+            }
+        }
+    }
+
     pub fn bytes(&self) -> &[u8] {
         self.0.bytes()
     }
@@ -257,4 +256,25 @@ impl<'a> HevcAnnexB<'a> {
     pub fn size(&self) -> (u16, u16) {
         self.0.size()
     }
+}
+
+fn annex_nals(data: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
+    let mut starts = data
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, b)| (b == [0, 0, 1]).then_some(i))
+        .peekable();
+    if starts
+        .peek()
+        .is_none_or(|&i| data[..i].iter().any(|&b| b != 0))
+    {
+        return None;
+    }
+    Some(std::iter::from_fn(move || {
+        let start = starts.next()? + 3;
+        let end = starts.peek().copied().unwrap_or(data.len());
+        let bytes = &data[start..end];
+        let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+        Some(&bytes[..end])
+    }))
 }
