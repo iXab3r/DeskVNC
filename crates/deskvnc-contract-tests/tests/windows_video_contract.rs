@@ -218,7 +218,9 @@ fn hardware_hevc_main_presents_shared_textures_through_a_burst() {
                 assert!(frame
                     .read_bgra()
                     .unwrap()
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .all(|p| p[2] > 180 && p[1] < 40 && p[0] < 40));
                 pictures += 1;
             }
