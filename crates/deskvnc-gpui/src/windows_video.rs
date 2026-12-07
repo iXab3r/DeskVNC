@@ -48,9 +48,11 @@ impl VideoWorker {
     }
 
     pub fn gamestream(options: &mut remote_core::ConnectOptions, adapter: u32) -> Result<Self> {
-        let remote_core::options::ProtocolOptions::GameStream(mode) = options.protocol else {
-            anyhow::bail!("Expected GameStream");
-        };
+        let mode = options.gamestream_mode().context("Expected GameStream")?;
+        anyhow::ensure!(
+            options.gamestream_quality.codec != remote_core::options::GameStreamCodec::H264,
+            "H.264 selected"
+        );
         anyhow::ensure!(
             std::env::var_os("DESKVNC_GAMESTREAM_DECODER").is_none_or(|v| v != "software"),
             "Software decoder selected"

@@ -66,6 +66,48 @@ impl Viewer {
                         format!("{} · {updates}", security_name(rfb.security_type)),
                     ));
             }
+            if let Some(video) = wire.gamestream_video {
+                panel = panel
+                    .child(row(
+                        palette,
+                        "Target video bitrate",
+                        format!("{} Mb/s", video.target_kbps / 1000),
+                    ))
+                    .child(row(
+                        palette,
+                        "Frames lost / FEC-recovered",
+                        format!("{} / {}", video.frames_lost, video.frames_recovered),
+                    ))
+                    .child(row(
+                        palette,
+                        "Dependent frames withheld",
+                        video.dependent_frames_skipped.to_string(),
+                    ))
+                    .child(row(
+                        palette,
+                        "Video queue drops",
+                        video.delivery_drops.to_string(),
+                    ))
+                    .child(row(
+                        palette,
+                        "Presentation skips",
+                        self.presentation.gamestream_presentation_skips.to_string(),
+                    ))
+                    .child(row(
+                        palette,
+                        "Keyframe requests",
+                        video.keyframe_requests.to_string(),
+                    ))
+                    .child(row(
+                        palette,
+                        "Recovery wait · current / last",
+                        format!(
+                            "{} / {}",
+                            ms(video.recovery_wait_ms.map(f64::from)),
+                            ms(video.last_recovery_ms.map(f64::from))
+                        ),
+                    ));
+            }
             if let Some(audio) = wire.gamestream_audio {
                 panel = panel
                     .child(row(

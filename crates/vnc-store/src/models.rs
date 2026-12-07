@@ -90,6 +90,9 @@ pub struct HostProfile {
     /// predating this field would fail every save with "invalid args".
     #[serde(default)]
     pub ssh_settings: Option<String>,
+    /// Per-host Sunshine codec, resolution and bitrate overrides.
+    #[serde(default)]
+    pub gamestream_settings: Option<String>,
 
     /// On a Mac with someone else at its screen: `"ask"`, `"share"` (their
     /// screen, after they accept) or `"separate"` (a session of one's own).
@@ -127,6 +130,16 @@ impl HostProfile {
             port: protocol.default_port(),
             ..Default::default()
         }
+    }
+
+    pub fn gamestream_quality(
+        &self,
+    ) -> crate::Result<Option<remote_core::options::GameStreamQuality>> {
+        Ok(self
+            .gamestream_settings
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?)
     }
 
     /// The parsed protocol, or `None` for a value this build does not know.
@@ -172,6 +185,7 @@ impl Default for HostProfile {
             protocol: vnc_protocol(),
             rdp_settings: None,
             ssh_settings: None,
+            gamestream_settings: None,
             mac_session: None,
             apple_high_performance: true,
             credential_id: None,
