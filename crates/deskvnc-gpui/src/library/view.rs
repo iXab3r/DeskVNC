@@ -318,7 +318,12 @@ impl Library {
         )
     }
 
-    pub(super) fn session_view(&self, viewer: &Viewer, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn session_view(
+        &self,
+        viewer: &Viewer,
+        session_button: Option<AnyElement>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let palette = self.palette;
         let credential_request = viewer.credential_prompt.pending();
         div()
@@ -337,6 +342,7 @@ impl Library {
                     .child(self.render_frame_surface(viewer, true, cx))
                     .children(self.toolbar_menu_backdrop(cx))
                     .children(self.session_toolbar(viewer, cx))
+                    .children(session_button)
                     .children(self.session_status(viewer, true, cx)),
             )
             .children(

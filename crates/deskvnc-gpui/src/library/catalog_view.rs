@@ -916,6 +916,10 @@ pub(super) fn menu_item(
     id: &'static str,
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
+    menu_item_body(palette, id).child(label.into())
+}
+
+pub(super) fn menu_item_body(palette: Palette, id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .py(px(5.))
@@ -924,5 +928,4 @@ pub(super) fn menu_item(
         .cursor_pointer()
         .whitespace_nowrap()
         .hover(|d| d.bg(rgb(palette.selected)))
-        .child(label.into())
 }

@@ -42,6 +42,7 @@ impl Library {
             return;
         }
         if self.focused_pane() != Some(target) {
+            self.catalog.menu = None;
             self.release_viewer_input(cx);
         }
         let Some(workspace) = self.tabs.workspaces.get_mut(&target.tab) else {
@@ -349,14 +350,19 @@ impl Library {
                             })),
                     )
             }))
-            .child(match session {
-                Some(slot) if active => self.session_view(&slot.viewer, cx),
-                Some(slot) => div()
+            .child(match pane.session.zip(session) {
+                Some((id, slot)) if active => self.session_view(
+                    &slot.viewer,
+                    self.session_button(&slot.viewer, id, target, cx),
+                    cx,
+                ),
+                Some((id, slot)) => div()
                     .relative()
                     .flex()
                     .flex_col()
                     .size_full()
                     .child(self.render_frame_surface(&slot.viewer, false, cx))
+                    .children(self.session_button(&slot.viewer, id, target, cx))
                     .children(self.session_status(&slot.viewer, false, cx))
                     .into_any_element(),
                 None => self.pane_picker(target, pane, active, cx),

@@ -261,15 +261,15 @@ impl Library {
             );
             return;
         }
-        if window.is_window_active() && event.keystroke.key.eq_ignore_ascii_case("f9") {
-            if let Some(viewer) = self.viewer_mut() {
-                cx.stop_propagation();
-                if !event.is_held {
-                    viewer.show_stats = !viewer.show_stats;
-                    cx.notify();
-                }
-                return;
+        if window.is_window_active()
+            && event.keystroke.key.eq_ignore_ascii_case("f9")
+            && self.viewer().is_some()
+        {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.run_menu(Command::Metrics, window, cx);
             }
+            return;
         }
         let modifiers = event.keystroke.modifiers;
         let primary = if cfg!(target_os = "macos") {

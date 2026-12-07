@@ -36,6 +36,8 @@ pub(super) enum Command {
     RemotePointer,
     LocalPointer(crate::viewer::LocalCursor),
     HideToolbar,
+    ShowSessionButton,
+    Metrics,
     ClipboardSend,
     ClipboardSettings,
     ClipboardReceive,
@@ -214,6 +216,7 @@ const MENUS: &[(Menu, &str, &[Item])] = &[
             Separator,
             Action("Show/Hide Toolbar", Toolbar, "Primary+Shift+M"),
             Action("Hide the Floating Toolbar", HideToolbar, ""),
+            Action("Show Session Button", ShowSessionButton, ""),
         ],
     ),
     (
@@ -392,7 +395,7 @@ impl Library {
                 .selected_host()
                 .is_some_and(|host| host.wol_mac.is_some()),
             Undo | Redo | Cut | Copy | Paste | SelectAll => self.can_edit_field(command),
-            Disconnect | Toolbar => self.viewer().is_some(),
+            Disconnect | Toolbar | Metrics => self.viewer().is_some(),
             Files => self.viewer().is_some_and(|viewer| {
                 viewer.presentation.input_ready
                     && viewer.kind() != remote_core::ProtocolKind::Boundary
@@ -473,10 +476,13 @@ impl Library {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn menu_checked(&self, command: Command) -> Option<bool> {
+    pub(super) fn menu_checked(&self, command: Command) -> Option<bool> {
+        if command == ShowSessionButton {
+            return Some(self.preference("showSessionButton", true));
+        }
         let viewer = self.viewer()?;
         match command {
+            Metrics => Some(viewer.show_stats),
             Quality(preset) => Some(viewer.quality == preset),
             AppleQuality(mode) => Some(viewer.presentation.apple_encoding == Some(mode)),
             AlwaysRefresh => Some(viewer.always_refresh),
@@ -674,6 +680,18 @@ impl Library {
                 }
             }
             LocalPointer(mode) => self.set_local_cursor(mode, cx),
+            ShowSessionButton => {
+                let show = !self.preference("showSessionButton", true);
+                let result = self
+                    .store
+                    .set_setting("showSessionButton", if show { "true" } else { "false" });
+                self.set_result(result.map_err(Into::into), cx);
+            }
+            Metrics => {
+                if let Some(viewer) = self.viewer_mut() {
+                    viewer.show_stats = !viewer.show_stats;
+                }
+            }
             HideToolbar => {
                 let hide = !self.preference("hideToolbar", false);
                 let result = self
