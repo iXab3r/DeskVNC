@@ -801,6 +801,75 @@ impl rwh::HasDisplayHandle for WaylandWindow {
 }
 
 impl PlatformWindow for WaylandWindow {
+    fn grab_window_input(
+        &self,
+        keyboard: bool,
+        pointer: Option<Bounds<Pixels>>,
+    ) -> anyhow::Result<crate::WindowInputGrab> {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::Lifetime;
+        let state = self.borrow();
+        let globals = &state.globals;
+        let keys = Arc::new(AtomicU8::new(u8::from(!keyboard)));
+        let mouse = Arc::new(AtomicU8::new(u8::from(pointer.is_none())));
+        // Validate both requests before creating either protocol object.
+        let shortcut_manager = keyboard
+            .then(|| {
+                globals.shortcuts.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("The compositor does not support keyboard shortcut inhibition")
+                })
+            })
+            .transpose()?;
+        let confined = if let Some(bounds) = pointer {
+            let manager = globals.constraints.as_ref().ok_or_else(|| {
+                anyhow::anyhow!("The compositor does not support pointer confinement")
+            })?;
+            let device = state
+                .client
+                .get_client()
+                .borrow()
+                .wl_pointer
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("No pointer is attached to the Wayland seat"))?;
+            let region = globals.compositor.create_region(&globals.qh, ());
+            region.add(
+                bounds.left().0.ceil() as i32,
+                bounds.top().0.ceil() as i32,
+                bounds.size.width.0.floor() as i32,
+                bounds.size.height.0.floor() as i32,
+            );
+            let confined = manager.confine_pointer(
+                &state.surface,
+                &device,
+                Some(&region),
+                Lifetime::Oneshot,
+                &globals.qh,
+                mouse.clone(),
+            );
+            region.destroy();
+            Some(confined)
+        } else {
+            None
+        };
+        let inhibitor = shortcut_manager
+            .map(|m| m.inhibit_shortcuts(&state.surface, &globals.seat, &globals.qh, keys.clone()));
+        Ok(crate::WindowInputGrab::new(
+            move || match (keys.load(Ordering::Acquire), mouse.load(Ordering::Acquire)) {
+                (1, 1) => crate::WindowGrabStatus::Active,
+                (2, _) | (_, 2) => crate::WindowGrabStatus::Released,
+                _ => crate::WindowGrabStatus::Pending,
+            },
+            move || {
+                if let Some(object) = confined {
+                    object.destroy();
+                }
+                if let Some(object) = inhibitor {
+                    object.destroy();
+                }
+            },
+        ))
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.borrow().bounds
     }

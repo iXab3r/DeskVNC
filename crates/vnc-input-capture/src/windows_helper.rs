@@ -44,8 +44,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::Sender;
-
 use crate::{CaptureStatus, CapturedKey, Error, KeyboardCapture, Result};
 
 /// The command line flag that turns the application's executable into the
@@ -64,7 +62,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Capture backend that runs the hook in a child process.
 pub struct HelperCapture {
-    tx: Sender<CapturedKey>,
+    on_key: crate::KeyHandler,
     target: isize,
     status: Arc<AtomicU8>,
     child: Option<Child>,
@@ -73,9 +71,9 @@ pub struct HelperCapture {
 }
 
 impl HelperCapture {
-    pub fn new(tx: Sender<CapturedKey>) -> Self {
+    pub fn new(on_key: crate::KeyHandler) -> Self {
         Self {
-            tx,
+            on_key,
             target: 0,
             status: Arc::new(AtomicU8::new(STATUS_INACTIVE)),
             child: None,
@@ -117,7 +115,7 @@ impl KeyboardCapture for HelperCapture {
         let stdin = child.stdin.take().expect("stdin is piped");
 
         let (ready_tx, ready_rx) = crossbeam_channel::bounded::<()>(1);
-        let tx = self.tx.clone();
+        let on_key = self.on_key.clone();
         let status = self.status.clone();
         let reader = std::thread::Builder::new()
             .name("vnc-capture-helper-read".into())
@@ -135,7 +133,7 @@ impl KeyboardCapture for HelperCapture {
                             if let (Some(scancode), Some(keysym), Some(down)) =
                                 (num(), num(), num())
                             {
-                                let _ = tx.send(CapturedKey {
+                                on_key(CapturedKey {
                                     scancode,
                                     keysym,
                                     down: down != 0,
@@ -224,15 +222,27 @@ impl Drop for HelperCapture {
 /// Call it first thing in `main`, before any window, runtime or webview
 /// exists: the helper must stay a plain process with no UI of its own.
 pub fn run_helper_if_requested() -> Option<i32> {
+    helper_entry(false)
+}
+
+/// GPUI starts one helper per acquisition, permanently bound to that window.
+pub fn run_window_helper_if_requested() -> Option<i32> {
+    helper_entry(true)
+}
+
+fn helper_entry(fixed_window: bool) -> Option<i32> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some(HELPER_FLAG) {
         return None;
     }
     let target: isize = args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
-    Some(run_helper(target))
+    if fixed_window && target == 0 {
+        return Some(2);
+    }
+    Some(run_helper(target, fixed_window))
 }
 
-fn run_helper(target: isize) -> i32 {
+fn run_helper(target: isize, fixed_window: bool) -> i32 {
     let (tx, rx) = crossbeam_channel::unbounded::<CapturedKey>();
     let mut capture = crate::windows::WindowsCapture::new(tx);
     capture.set_target_window(Some(target));
@@ -250,7 +260,7 @@ fn run_helper(target: isize) -> i32 {
             for line in stdin.lock().lines() {
                 let Ok(line) = line else { break };
                 let mut parts = line.split_ascii_whitespace();
-                if parts.next() == Some("t") {
+                if !fixed_window && parts.next() == Some("t") {
                     if let Some(hwnd) = parts.next().and_then(|p| p.parse::<isize>().ok()) {
                         target_cell.store(hwnd, Ordering::Relaxed);
                     }

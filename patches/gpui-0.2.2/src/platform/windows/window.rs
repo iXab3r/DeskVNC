@@ -516,6 +516,45 @@ impl Drop for WindowsWindow {
 }
 
 impl PlatformWindow for WindowsWindow {
+    fn grab_window_input(
+        &self,
+        keyboard: bool,
+        pointer: Option<Bounds<Pixels>>,
+    ) -> anyhow::Result<WindowInputGrab> {
+        anyhow::ensure!(
+            !keyboard,
+            "Use the native shortcut capture backend on Windows"
+        );
+        let bounds = pointer.context("A pointer capture area is required")?;
+        let scale = self.scale_factor();
+        let hwnd = self.0.hwnd;
+        let mut origin = POINT::default();
+        unsafe {
+            anyhow::ensure!(
+                GetForegroundWindow() == hwnd,
+                "The session window lost focus"
+            );
+            ClientToScreen(hwnd, &mut origin).ok()?;
+            let rect = RECT {
+                left: origin.x + (bounds.origin.x.0 * scale).ceil() as i32,
+                top: origin.y + (bounds.origin.y.0 * scale).ceil() as i32,
+                right: origin.x + (bounds.right().0 * scale).floor() as i32,
+                bottom: origin.y + (bounds.bottom().0 * scale).floor() as i32,
+            };
+            ClipCursor(Some(&rect))?;
+            Ok(WindowInputGrab::new(
+                || WindowGrabStatus::Active,
+                move || {
+                    // A newly focused application may already own another clip.
+                    let mut current = RECT::default();
+                    if GetClipCursor(&mut current).is_ok() && current == rect {
+                        let _ = ClipCursor(None);
+                    }
+                },
+            ))
+        }
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.state.borrow().bounds()
     }

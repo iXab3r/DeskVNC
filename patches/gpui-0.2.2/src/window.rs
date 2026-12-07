@@ -926,7 +926,69 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> Bounds<Pixels>
         })
 }
 
+/// State acknowledged by the native window system.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowGrabStatus {
+    /// Waiting for the compositor to grant the request.
+    Pending,
+    /// All requested devices are captured.
+    Active,
+    /// The compositor withdrew its grant.
+    Released,
+}
+
+/// Dropping this token releases all resources acquired by the request.
+#[must_use]
+pub struct WindowInputGrab {
+    status: Box<dyn Fn() -> WindowGrabStatus>,
+    release: Option<Box<dyn FnOnce()>>,
+}
+
+impl WindowInputGrab {
+    pub(crate) fn new(
+        status: impl Fn() -> WindowGrabStatus + 'static,
+        release: impl FnOnce() + 'static,
+    ) -> Self {
+        Self {
+            status: Box::new(status),
+            release: Some(Box::new(release)),
+        }
+    }
+
+    /// The current native grant.
+    pub fn status(&self) -> WindowGrabStatus {
+        (self.status)()
+    }
+}
+
+impl Drop for WindowInputGrab {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
 impl Window {
+    /// Request a window-system keyboard grab and/or confine the cursor to client coordinates.
+    pub fn grab_window_input(
+        &self,
+        keyboard: bool,
+        pointer: Option<Bounds<Pixels>>,
+    ) -> anyhow::Result<WindowInputGrab> {
+        anyhow::ensure!(
+            self.is_window_active(),
+            "The window must be active to capture input"
+        );
+        if let Some(rect) = pointer {
+            anyhow::ensure!(
+                rect.size.width >= px(1.) && rect.size.height >= px(1.),
+                "The capture area is empty"
+            );
+        }
+        self.platform_window.grab_window_input(keyboard, pointer)
+    }
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         options: WindowOptions,

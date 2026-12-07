@@ -52,7 +52,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 mod windows_helper;
 #[cfg(target_os = "windows")]
-pub use windows_helper::{run_helper_if_requested, HELPER_FLAG};
+pub use windows_helper::{run_helper_if_requested, run_window_helper_if_requested, HELPER_FLAG};
 
 /// Run as the Windows capture helper process if asked to (see
 /// `windows_helper`). Always `None` elsewhere.
@@ -142,6 +142,26 @@ pub trait KeyboardCapture: Send {
     fn set_target_window(&mut self, _native: Option<isize>) {}
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+type KeyHandler = std::sync::Arc<dyn Fn(CapturedKey) + Send + Sync>;
+
+/// Create a shortcut backend that can wake the window event loop immediately.
+/// The handler runs on a native capture thread and must never block.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn create_with_key_handler(
+    handler: impl Fn(CapturedKey) + Send + Sync + 'static,
+) -> Box<dyn KeyboardCapture> {
+    let handler = std::sync::Arc::new(handler);
+    #[cfg(windows)]
+    {
+        Box::new(windows_helper::HelperCapture::new(handler))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::MacCapture::new(handler))
+    }
+}
+
 /// Create the platform capture backend. Events are delivered on the channel.
 ///
 /// Returning `Ok` does **not** mean capture is active, nothing is installed
@@ -150,14 +170,18 @@ pub trait KeyboardCapture: Send {
 pub fn create(tx: Sender<CapturedKey>) -> Result<Box<dyn KeyboardCapture>> {
     #[cfg(target_os = "macos")]
     {
-        Ok(Box::new(macos::MacCapture::new(tx)))
+        Ok(create_with_key_handler(move |key| {
+            let _ = tx.try_send(key);
+        }))
     }
     #[cfg(target_os = "windows")]
     {
         // The hook lives in a helper process: an in-process hook is not
         // called while the application's own window is in front (see
         // `windows_helper`).
-        Ok(Box::new(windows_helper::HelperCapture::new(tx)))
+        Ok(create_with_key_handler(move |key| {
+            let _ = tx.send(key);
+        }))
     }
     #[cfg(target_os = "linux")]
     {

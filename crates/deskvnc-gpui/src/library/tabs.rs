@@ -287,6 +287,9 @@ impl Library {
     }
 
     pub(super) fn drop_session(&mut self, id: Id, window: &mut Window) {
+        if self.immersive.as_ref().is_some_and(|c| c.owner == id) {
+            self.immersive = None;
+        }
         if let Some(mut slot) = self.tabs.sessions.remove(&id) {
             if let Some(image) = slot.viewer.presentation.frame.take() {
                 image.drop_images(window);

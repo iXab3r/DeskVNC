@@ -43,6 +43,7 @@ impl Library {
     }
 
     pub(super) fn window_resized(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.end_immersive(cx);
         let Some(workspace) = self.tabs.active_workspace() else {
             return;
         };
@@ -110,7 +111,10 @@ impl Library {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if keystroke.key.eq_ignore_ascii_case("f9") && self.viewer().is_some() {
+        if !self.immersive_keyboard()
+            && keystroke.key.eq_ignore_ascii_case("f9")
+            && self.viewer().is_some()
+        {
             cx.stop_propagation();
             return true;
         }
@@ -129,6 +133,7 @@ impl Library {
         }
 
         if down
+            && !self.immersive_keyboard()
             && keystroke.key.eq_ignore_ascii_case("v")
             && (keystroke.modifiers.control || keystroke.modifiers.platform)
             && !keystroke.modifiers.alt
@@ -213,6 +218,7 @@ impl Library {
             -1.
         };
         let dimensions = viewer.viewport_pixels.clone();
+        let capture_bounds = viewer.capture_bounds.clone();
         let pan = viewer.pan_edges.then(|| viewer.pan_pointer.clone());
         let move_pan = pan.clone();
         let apple_scroll = viewer
@@ -294,6 +300,13 @@ impl Library {
                                 .collect()
                             })
                             .unwrap_or_default();
+                        capture_bounds.set(
+                            viewports
+                                .iter()
+                                .map(|viewport| bounds.intersect(&gpui_bounds(viewport.bounds())))
+                                .filter(|area| !area.is_empty())
+                                .reduce(|a, b| a.union(&b)),
+                        );
                         set_bounds.replace(viewports.clone());
                         viewports
                     },
@@ -454,7 +467,7 @@ impl Library {
         pane.into_any_element()
     }
 
-    fn input_is_focused(&self, window: &Window) -> bool {
+    pub(super) fn input_is_focused(&self, window: &Window) -> bool {
         window.is_window_active()
             && self.focus.is_focused(window)
             && self.field.is_none()
@@ -522,6 +535,7 @@ impl Library {
     }
 
     pub(super) fn release_viewer_input(&mut self, cx: &mut Context<Self>) {
+        self.end_immersive(cx);
         if let Some(viewer) = self.viewer_mut() {
             if viewer.input.active() {
                 let result = viewer.input.release();

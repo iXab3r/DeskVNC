@@ -35,6 +35,24 @@ pub struct Modifiers {
     pub super_key: bool,
 }
 
+/// Devices captured for the focused graphical session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImmersiveMode {
+    Off,
+    Keyboard,
+    Mouse,
+    Both,
+}
+
+impl ImmersiveMode {
+    pub fn keyboard(self) -> bool {
+        matches!(self, Self::Keyboard | Self::Both)
+    }
+    pub fn mouse(self) -> bool {
+        matches!(self, Self::Mouse | Self::Both)
+    }
+}
+
 /// How a remote frame is placed inside a viewport.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameFit {
@@ -307,6 +325,24 @@ impl Input {
         if self.held.take().is_some() {
             self.send(ClientCommand::ReleaseAllKeys)?;
             self.send(ClientCommand::SetViewOnly(true))?;
+        }
+        Ok(())
+    }
+
+    /// Deliver a key intercepted before normal window dispatch. Drivers track
+    /// these transitions together with ordinary input for ReleaseAllKeys.
+    pub fn captured_key(
+        &mut self,
+        keysym: u32,
+        scancode: u32,
+        down: bool,
+    ) -> Result<(), TrySendFailed> {
+        if self.active() {
+            self.send(ClientCommand::Key {
+                keysym,
+                keycode: Some(scancode),
+                down,
+            })?;
         }
         Ok(())
     }

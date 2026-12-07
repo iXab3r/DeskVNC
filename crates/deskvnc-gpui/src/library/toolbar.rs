@@ -62,6 +62,7 @@ impl Menu {
                 | Self::SessionScale
                 | Self::SessionQuality
                 | Self::FloatingControls(_)
+                | Self::FloatingImmersive(_)
                 | Self::FloatingKeys(_)
                 | Self::SessionKeyboard
                 | Self::SessionPointer

@@ -15,6 +15,7 @@ mod editor_protocols;
 mod editor_view;
 mod files;
 mod host_actions;
+mod immersive;
 mod input;
 mod metrics_overlay;
 mod onboarding;
@@ -178,6 +179,7 @@ pub struct Library {
     window_mode: WindowMode,
     drivers: Arc<DriverRegistry>,
     runtime: Arc<Runtime>,
+    immersive: Option<immersive::Capture>,
     resize_task: Option<gpui::Task<()>>,
     ssh_trust: Option<ssh_trust::Pending>,
     ssh_check: Option<gpui::Task<()>>,
@@ -263,6 +265,7 @@ impl Library {
             window_mode: WindowMode::from_setting(mode.as_deref()),
             drivers,
             runtime,
+            immersive: None,
             resize_task: None,
             ssh_trust: None,
             ssh_check: None,
@@ -872,6 +875,13 @@ impl Library {
             || latest.credentials.is_some()
             || latest.mac_session.is_some()
         {
+            if self
+                .immersive
+                .as_ref()
+                .is_some_and(|capture| capture.owner == id)
+            {
+                self.immersive = None;
+            }
             if let Err(error) = viewer.input.release() {
                 slot.error = Some(error.to_string());
             }

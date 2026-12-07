@@ -37,19 +37,21 @@ impl Library {
         }
         let pos = viewer.session_button_position;
         let keys = self.catalog.menu == Some(Menu::FloatingKeys(id));
+        let immersive = self.catalog.menu == Some(Menu::FloatingImmersive(id));
         let open = self.tabs.active_session_id() == Some(id)
-            && (keys || self.catalog.menu == Some(Menu::FloatingControls(id)));
+            && (keys || immersive || self.catalog.menu == Some(Menu::FloatingControls(id)));
+        let hint = self.capture_hint(id);
         let palette = self.palette;
         let button = self
             .toolbar_button(
                 "session-controls",
-                (!open).then_some("Session controls"),
+                (!open).then_some(hint.unwrap_or("Session controls")),
                 open,
             )
             .child(icon(
                 "monitor",
                 16.,
-                if open {
+                if open || hint.is_some() {
                     palette.accent
                 } else {
                     palette.secondary
@@ -81,7 +83,7 @@ impl Library {
                     this.focus_pane(target, window, cx);
                 }
                 if this.tabs.active_session_id() == Some(id) {
-                    if this.catalog.menu == Some(Menu::FloatingKeys(id)) {
+                    if matches!(this.catalog.menu, Some(Menu::FloatingKeys(owner) | Menu::FloatingImmersive(owner)) if owner == id) {
                         this.catalog.menu = None;
                         cx.notify();
                     } else {
@@ -192,6 +194,44 @@ impl Library {
             .flex_col()
             .text_size(px(13.))
             .text_color(rgb(palette.primary));
+        if self.catalog.menu == Some(Menu::FloatingImmersive(id)) {
+            use remote_input::ImmersiveMode::*;
+            return panel
+                .child(
+                    menu_item(palette, "immersive-back", "‹  Session controls").on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_menu(Menu::FloatingControls(id), cx)
+                        }),
+                    ),
+                )
+                .children(
+                    [
+                        ("Off", Off),
+                        ("Keyboard", Keyboard),
+                        ("Mouse", Mouse),
+                        ("Both", Both),
+                    ]
+                    .into_iter()
+                    .map(|(label, mode)| {
+                        menu_item(palette, label, label).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if this.tabs.active_session_id() == Some(id) {
+                                    this.catalog.menu = None;
+                                    this.set_immersive(mode, window, cx);
+                                }
+                            },
+                        ))
+                    }),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(palette.secondary))
+                        .child("Toggle: Ctrl+Shift+I"),
+                );
+        }
         if keys {
             return panel
                 .child(
@@ -213,18 +253,31 @@ impl Library {
             .when(
                 viewer.kind() != ProtocolKind::Ssh && viewer.can_enable_input(),
                 |panel| {
-                    panel.child(
-                        menu_item_body(palette, "session-controls-keys")
-                            .child(icon("keyboard", 14., palette.secondary))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child("Send keys"))
-                            .child("›")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_menu(Menu::FloatingKeys(id), cx)
-                            })),
-                    )
+                    panel
+                        .child(
+                            menu_item_body(palette, "immersive-mode")
+                                .child(icon("keyboard", 14., palette.secondary))
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().flex_1().child("Immersive mode"))
+                                .child("›")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_menu(Menu::FloatingImmersive(id), cx)
+                                })),
+                        )
+                        .child(
+                            menu_item_body(palette, "session-controls-keys")
+                                .child(icon("keyboard", 14., palette.secondary))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().child("Send keys"))
+                                .child("›")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_menu(Menu::FloatingKeys(id), cx)
+                                })),
+                        )
                 },
             )
             .when(viewer.kind() != ProtocolKind::Ssh, |panel| {

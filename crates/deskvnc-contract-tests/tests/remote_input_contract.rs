@@ -18,6 +18,49 @@ fn channel(capacity: usize) -> (Input, mpsc::Receiver<ClientCommand>, Cancellati
 }
 
 #[test]
+fn captured_key_release_under_backpressure_cancels_the_session() {
+    let (mut input, mut rx, cancel) = channel(1);
+    input.enable().unwrap();
+    rx.try_recv().unwrap();
+    input.captured_key(0xff09, 0x0f, true).unwrap();
+    assert_eq!(
+        input.captured_key(0xff09, 0x0f, false),
+        Err(TrySendFailed::Full)
+    );
+    assert!(cancel.is_cancelled());
+    assert!(!input.active());
+}
+
+#[test]
+fn captured_shortcuts_follow_the_focused_input_lifetime() {
+    let (mut input, mut rx, _) = channel(8);
+    input.captured_key(0xff09, 0x0f, true).unwrap();
+    assert!(rx.try_recv().is_err());
+    input.enable().unwrap();
+    input.captured_key(0xff09, 0x0f, true).unwrap();
+    input.release().unwrap();
+    input.captured_key(0xff09, 0x0f, false).unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientCommand::SetViewOnly(false))
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientCommand::Key {
+            keysym: 0xff09,
+            keycode: Some(0x0f),
+            down: true
+        })
+    ));
+    assert!(matches!(rx.try_recv(), Ok(ClientCommand::ReleaseAllKeys)));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientCommand::SetViewOnly(true))
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn sign_in_tab_reaches_remember_and_navigation_wraps() {
     use SignInControl::{Cancel, Connect, Password, Remember, Username};
 

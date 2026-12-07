@@ -36,6 +36,12 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.immersive_hotkey(event, window, cx) {
+            return;
+        }
+        if self.immersive_keyboard() && self.route_session_key(&event.keystroke, true, window, cx) {
+            return;
+        }
         let shortcut = self.app_shortcut(&event.keystroke);
         if self.connection_info {
             cx.stop_propagation();
