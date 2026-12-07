@@ -2791,7 +2791,8 @@ fn encode_command(command: &ClientCommand) -> Option<serde_json::Value> {
         // two that are the shell's own lifecycle rather than an intent. None
         // of them is reachable from the lowering, and none of them gets an arm
         // that could later be filled in by accident.
-        ClientCommand::ProvideCredentials { .. }
+        ClientCommand::GameStreamFallbackToH264
+        | ClientCommand::ProvideCredentials { .. }
         | ClientCommand::CancelCredentials
         | ClientCommand::ChooseMacSession { .. }
         | ClientCommand::TrustCertificate { .. }

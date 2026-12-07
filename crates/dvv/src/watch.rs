@@ -188,6 +188,7 @@ pub fn command_name(command: &limb_core::ClientCommand) -> String {
         C::Apple(_) => "apple session command".to_string(),
         C::RequestResize { width, height } => format!("request resize({width}x{height})"),
         C::Refresh => "refresh".to_string(),
+        C::GameStreamFallbackToH264 => "GameStream H.264 fallback".to_string(),
         C::SetAlwaysRefresh(_) => "set always refresh".to_string(),
         C::SetViewOnly(_) => "set view only".to_string(),
         C::SetPreferScancodes(_) => "set prefer scancodes".to_string(),
