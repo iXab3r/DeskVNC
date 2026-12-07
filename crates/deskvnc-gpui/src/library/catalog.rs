@@ -75,6 +75,7 @@ pub(super) enum Menu {
     FloatingControls(super::tabs::Id),
     FloatingImmersive(super::tabs::Id),
     FloatingKeys(super::tabs::Id),
+    FloatingGraphs(super::tabs::Id),
     SessionPointer,
     Os,
     Group,

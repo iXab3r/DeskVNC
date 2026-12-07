@@ -145,11 +145,24 @@ pub struct GraphPoint {
     pub underruns_per_second: Option<f64>,
 }
 
-#[derive(Default)]
 pub struct Graphs {
     pub page: Option<GraphPage>,
     pub hidden: std::collections::HashSet<GraphMetric>,
     pub samples: std::rc::Rc<std::collections::VecDeque<GraphPoint>>,
+}
+
+impl Default for Graphs {
+    fn default() -> Self {
+        Self {
+            page: None,
+            hidden: GraphMetric::ADVANCED
+                .iter()
+                .copied()
+                .filter(|metric| !GraphMetric::BASIC.contains(metric))
+                .collect(),
+            samples: Default::default(),
+        }
+    }
 }
 
 impl Graphs {
