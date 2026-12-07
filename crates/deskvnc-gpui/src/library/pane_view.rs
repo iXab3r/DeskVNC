@@ -351,17 +351,14 @@ impl Library {
                     )
             }))
             .child(match pane.session.zip(session) {
-                Some((id, slot)) if active => self.session_view(
-                    &slot.viewer,
-                    self.session_button(&slot.viewer, id, target, cx),
-                    cx,
-                ),
+                Some((id, slot)) if active => self.session_view(&slot.viewer, id, target, cx),
                 Some((id, slot)) => div()
                     .relative()
                     .flex()
                     .flex_col()
                     .size_full()
                     .child(self.render_frame_surface(&slot.viewer, false, cx))
+                    .children(self.metrics_graphs(&slot.viewer, id, false, cx))
                     .children(self.session_button(&slot.viewer, id, target, cx))
                     .children(self.session_status(&slot.viewer, false, cx))
                     .into_any_element(),

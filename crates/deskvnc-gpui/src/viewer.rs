@@ -160,6 +160,7 @@ pub struct Viewer {
     pub pending_credentials: Option<(Option<String>, zeroize::Zeroizing<String>)>,
     pub login_domain: Option<String>,
     pub show_stats: bool,
+    pub graphs: crate::metrics::Graphs,
     pub quality: QualityPreset,
     pub always_refresh: bool,
     pub fit: FrameFit,
@@ -540,6 +541,7 @@ impl Viewer {
                         work: work.sample(elapsed),
                         playback: gamestream_audio.as_ref().map(remote_audio::playout::Playback::sample),
                         tick,
+                        at: now,
                     });
                     Ok(true)
                 } else {
@@ -585,6 +587,7 @@ impl Viewer {
                 pending_credentials: None,
                 login_domain,
                 show_stats: false,
+                graphs: Default::default(),
                 quality,
                 always_refresh: false,
                 fit: FrameFit::default(),

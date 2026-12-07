@@ -8,6 +8,7 @@ pub struct ConnectionSample {
     pub work: WorkSample,
     pub playback: Option<remote_audio::playout::PlaybackStats>,
     pub tick: u64,
+    pub at: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -121,4 +122,203 @@ impl PaintMeter {
 
 fn mean_ms(duration: Duration, count: u32) -> Option<f64> {
     (count != 0).then(|| duration.as_secs_f64() * 1000. / f64::from(count))
+}
+
+/// A minute of driver samples per session, including time spent with the panel closed.
+pub const GRAPH_SECONDS: f32 = 60.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GraphPage {
+    Basic,
+    Audio,
+    Advanced,
+}
+
+#[derive(Clone, Copy)]
+pub struct GraphPoint {
+    pub connection: ConnectionSample,
+    pub paint: PaintSample,
+    /// Rates from consecutive cumulative GameStream counters.
+    pub lost_per_second: Option<f64>,
+    pub recovered_per_second: Option<f64>,
+    pub concealed_per_second: Option<f64>,
+    pub underruns_per_second: Option<f64>,
+}
+
+#[derive(Default)]
+pub struct Graphs {
+    pub page: Option<GraphPage>,
+    pub hidden: std::collections::HashSet<GraphMetric>,
+    pub samples: std::rc::Rc<std::collections::VecDeque<GraphPoint>>,
+}
+
+impl Graphs {
+    pub fn clear(&mut self) {
+        self.samples = Default::default();
+    }
+
+    pub fn push(&mut self, connection: ConnectionSample, paint: PaintSample) {
+        let samples = std::rc::Rc::make_mut(&mut self.samples);
+        let rate = |counter: fn(&ConnectionSample) -> Option<u64>| {
+            let previous = &samples.back()?.connection;
+            let seconds = connection
+                .at
+                .checked_duration_since(previous.at)?
+                .as_secs_f64();
+            if seconds <= 0. || !connection.follows(previous) {
+                return None;
+            }
+            Some(counter(&connection)?.checked_sub(counter(previous)?)? as f64 / seconds)
+        };
+        let point = GraphPoint {
+            connection,
+            paint,
+            lost_per_second: rate(|s| Some(s.wire.gamestream_video?.frames_lost)),
+            recovered_per_second: rate(|s| Some(s.wire.gamestream_video?.frames_recovered)),
+            concealed_per_second: rate(|s| Some(s.wire.gamestream_audio?.concealed_packets)),
+            underruns_per_second: rate(|s| Some(s.playout()?.underruns)),
+        };
+        while samples.len() >= 256
+            || samples.front().is_some_and(|p| {
+                connection
+                    .at
+                    .saturating_duration_since(p.connection.at)
+                    .as_secs_f32()
+                    > GRAPH_SECONDS
+            })
+        {
+            samples.pop_front();
+        }
+        samples.push_back(point);
+    }
+}
+
+impl ConnectionSample {
+    fn playout(&self) -> Option<remote_audio::playout::PlaybackStats> {
+        use remote_audio::playout::OutputState;
+        self.playback
+            .filter(|p| matches!(p.state, OutputState::Playing | OutputState::Buffering))
+    }
+
+    pub fn follows(&self, older: &Self) -> bool {
+        older.tick.checked_add(1) == Some(self.tick)
+            && self.at.saturating_duration_since(older.at) <= Duration::from_secs(3)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GraphMetric {
+    Receive,
+    FrameRate,
+    Painted,
+    RoundTrip,
+    IdleProbe,
+    UpdateDelay,
+    MediaDecode,
+    ReadyToPaint,
+    PaintGap,
+    Lost,
+    Recovered,
+    AudioRate,
+    AudioQueue,
+    AudioReserve,
+    AudioConcealed,
+    AudioUnderruns,
+}
+
+impl GraphMetric {
+    pub const BASIC: &[Self] = &[
+        Self::Receive,
+        Self::FrameRate,
+        Self::Painted,
+        Self::RoundTrip,
+        Self::IdleProbe,
+        Self::UpdateDelay,
+    ];
+    pub const AUDIO: &[Self] = &[
+        Self::AudioRate,
+        Self::AudioQueue,
+        Self::AudioReserve,
+        Self::AudioConcealed,
+        Self::AudioUnderruns,
+    ];
+    pub const ADVANCED: &[Self] = &[
+        Self::Receive,
+        Self::FrameRate,
+        Self::Painted,
+        Self::RoundTrip,
+        Self::IdleProbe,
+        Self::UpdateDelay,
+        Self::MediaDecode,
+        Self::ReadyToPaint,
+        Self::PaintGap,
+        Self::Lost,
+        Self::Recovered,
+        Self::AudioRate,
+        Self::AudioQueue,
+        Self::AudioReserve,
+        Self::AudioConcealed,
+        Self::AudioUnderruns,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Receive => "Receive bitrate",
+            Self::FrameRate => "Received frames / updates",
+            Self::Painted => "Painted images",
+            Self::RoundTrip => "Network RTT",
+            Self::IdleProbe => "Idle probe RTT estimate",
+            Self::UpdateDelay => "Request to update estimate",
+            Self::MediaDecode => "Client media decode",
+            Self::ReadyToPaint => "Snapshot ready to paint",
+            Self::PaintGap => "Longest paint gap",
+            Self::Lost => "Frames lost",
+            Self::Recovered => "Frames recovered by FEC",
+            Self::AudioConcealed => "Concealed audio packets",
+            Self::AudioUnderruns => "Playback underruns",
+            Self::AudioRate => "Opus payload",
+            Self::AudioQueue => "Queued audio",
+            Self::AudioReserve => "Audio refill target",
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Receive => "Mb/s",
+            Self::AudioRate => "kb/s",
+            Self::FrameRate
+            | Self::Painted
+            | Self::Lost
+            | Self::Recovered
+            | Self::AudioConcealed
+            | Self::AudioUnderruns => "/s",
+            _ => "ms",
+        }
+    }
+
+    pub fn value(self, p: &GraphPoint) -> Option<f64> {
+        use remote_core::RttSource;
+        let s = &p.connection;
+        let w = &s.wire;
+        let value = match self {
+            Self::Receive => w.throughput_bps / 1e6,
+            Self::FrameRate => f64::from(w.fps),
+            Self::Painted => p.paint.hz,
+            Self::RoundTrip if w.rtt_source == RttSource::Fence => f64::from(w.rtt_ms),
+            Self::IdleProbe if w.rtt_source == RttSource::IdleProbe => f64::from(w.rtt_ms),
+            Self::UpdateDelay if w.rtt_source == RttSource::UpdatePipeline => f64::from(w.rtt_ms),
+            Self::RoundTrip | Self::IdleProbe | Self::UpdateDelay => return None,
+            Self::MediaDecode => s.work.media_ms?,
+            Self::ReadyToPaint => p.paint.ready_to_paint_ms?,
+            Self::PaintGap => p.paint.max_gap_ms?,
+            Self::Lost => p.lost_per_second?,
+            Self::Recovered => p.recovered_per_second?,
+            Self::AudioRate => f64::from(w.gamestream_audio?.payload_kbps),
+            Self::AudioConcealed => p.concealed_per_second?,
+            Self::AudioUnderruns => p.underruns_per_second?,
+            Self::AudioQueue => s.playout()?.queued_frames as f64 / 48.,
+            Self::AudioReserve => s.playout()?.reserve_frames as f64 / 48.,
+        };
+        (value.is_finite() && value >= 0.).then_some(value)
+    }
 }
